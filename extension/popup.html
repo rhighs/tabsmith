@@ -270,12 +270,6 @@
         background: var(--color-w-well);
         color: var(--color-faint);
       }
-      .muted {
-        color: var(--color-muted);
-        font-size: 11.5px;
-        line-height: 1.45;
-        margin-top: 10px;
-      }
       code {
         font-family: var(--font-mono);
         font-size: 11px;
@@ -304,7 +298,6 @@
         <input id="code" placeholder="6-digit code" inputmode="numeric" maxlength="6" autocomplete="off" />
         <button id="pair" type="button">Pair</button>
       </div>
-      <div class="muted">Get a code from Tabsmith by asking the agent to call <code>browser_pair</code>.</div>
     </details>
     <div class="row">
       <button id="reconnect" class="secondary" type="button">Reconnect</button>
@@ -313,9 +306,6 @@
     <div class="row">
       <button id="close-tabs" class="secondary" type="button">Close agent tabs</button>
       <button id="forget" class="danger" type="button">Forget token</button>
-    </div>
-    <div class="muted">
-      Connect opens a local Tabsmith page where you approve this browser profile.
     </div>
     <script src="popup.js"></script>
   </body>

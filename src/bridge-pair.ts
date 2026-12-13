@@ -17,7 +17,6 @@ main{width:min(440px,calc(100% - 40px));padding:28px;border:1px solid var(--edge
 .eyebrow i{width:6px;height:6px;border-radius:999px;background:var(--cobalt);display:inline-block}
 h1{font-family:var(--font-display);font-size:22px;font-weight:600;letter-spacing:-.02em;line-height:1.2;margin:0 0 8px}
 p{color:var(--sec);margin:0 0 20px}
-.hint{margin:18px 0 0;font-size:13px;color:var(--muted)}
 form{display:flex;gap:8px;flex-wrap:wrap}
 button{height:38px;padding:0 16px;border-radius:8px;border:0;font:500 14px/1 var(--font-text);cursor:pointer;transition:background-color 150ms var(--ease),color 150ms var(--ease),transform 150ms var(--ease)}
 button:active{transform:scale(.97)}
@@ -33,13 +32,12 @@ code{font-family:var(--font-mono);font-size:.88em;color:var(--accent-fg);backgro
 const pairPage = (id: string, token: string, message = "") => {
   const action = `/pair/${id}`
   const body = `${message}
-<p>The Tabsmith Browser Bridge extension is asking to control this Chrome profile. It will be able to open tabs, click, type, and read pages you are signed into.</p>
+<p>Allow Tabsmith to control tabs and pages in this Chrome profile.</p>
 <form method="post" action="${action}">
 <input type="hidden" name="token" value="${token}">
 <button class="allow" name="decision" value="allow">Allow Tabsmith</button>
 <button class="deny" name="decision" value="deny">Deny</button>
-</form>
-<p class="hint">Only approve if you just clicked Connect in the Tabsmith extension.</p>`
+</form>`
   return approvalHtml("Connect Tabsmith", body)
 }
 
