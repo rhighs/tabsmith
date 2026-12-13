@@ -183,6 +183,8 @@ async function openSocket() {
         publish({ phase: "unpaired", paired: false, error: "pairing denied" })
         return
       case "auth-fail":
+        paused = true
+        clearReconnectTimer()
         publish({
           phase: "error",
           connected: false,
@@ -209,13 +211,23 @@ async function openSocket() {
     }
   }
 
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     if (socket !== ws) {
       return
     }
     socket = null
     if (paused) {
       publish({ connected: false, phase: "disconnected" })
+      return
+    }
+    if (event.code === 1001 && event.reason === "replaced by a new connection") {
+      paused = true
+      clearReconnectTimer()
+      publish({
+        connected: false,
+        phase: "replaced",
+        error: "replaced by another browser profile — click Reconnect to take over",
+      })
       return
     }
     publish({ connected: false, phase: status.paired ? "reconnecting" : "unpaired" })

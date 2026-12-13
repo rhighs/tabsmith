@@ -208,10 +208,8 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const issueToken = async (socket: Bun.ServerWebSocket<SocketData>): Promise<string> => {
-    if (!token) {
-      token = randomBytes(32).toString("hex")
-      await options.onToken?.(token)
-    }
+    token = randomBytes(32).toString("hex")
+    await options.onToken?.(token)
     acceptSocket(socket)
     send(socket, { t: "pair-ok", token })
     record("extension paired")

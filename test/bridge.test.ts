@@ -189,6 +189,39 @@ describe("bridge", () => {
     expect(bridge.connected).toBe(true)
   })
 
+  test("rotates the token when another extension pairs so the old token is rejected", async () => {
+    const issued: string[] = []
+    const bridge = await start({
+      token: "initial-token",
+      onToken: (token) => void issued.push(token),
+    })
+
+    const first = await connect(bridge.port)
+    first.send({ t: "auth", token: "initial-token" })
+    await first.waitFor((message) => message.t === "auth-ok")
+
+    const { code } = bridge.pair()
+    const firstClosed = closed(first.socket)
+    const second = await connect(bridge.port)
+    second.send({ t: "pair", code })
+    const ok = await second.waitFor((message) => message.t === "pair-ok")
+
+    if (typeof ok.token !== "string") {
+      throw new Error("pairing response did not include a token")
+    }
+    expect(ok.token).not.toBe("initial-token")
+    expect(issued).toEqual([ok.token])
+    await firstClosed
+
+    const stale = await connect(bridge.port)
+    const staleClosed = closed(stale.socket)
+    stale.send({ t: "auth", token: "initial-token" })
+    const failure = await stale.waitFor((message) => message.t === "auth-fail")
+    expect(failure.reason).toContain("invalid token")
+    await staleClosed
+    expect(bridge.connected).toBe(true)
+  })
+
   test("pairs with a click approval page", async () => {
     const bridge = await start()
     const fake = await connect(bridge.port)
