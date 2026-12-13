@@ -63,13 +63,18 @@ let status = {
 }
 
 async function settings() {
-  const stored = await chrome.storage.local.get(["port", "token"])
+  const stored = await chrome.storage.local.get(["port", "token", "paused"])
   const port =
     typeof stored.port === "number" && stored.port > 0 && stored.port < 65536
       ? stored.port
       : DEFAULT_PORT
   const token = typeof stored.token === "string" && stored.token.length > 0 ? stored.token : null
-  return { port, token }
+  return { port, token, paused: stored.paused === true }
+}
+
+function setPaused(next) {
+  paused = next
+  void chrome.storage.local.set({ paused: next })
 }
 
 function publish(patch) {
@@ -102,6 +107,16 @@ function clearReconnectTimer() {
   }
 }
 
+function closeCurrentSocket() {
+  clearReconnectTimer()
+  try {
+    socket?.close()
+  } catch {
+    socket = null
+  }
+  socket = null
+}
+
 async function connect() {
   if (paused) {
     return
@@ -124,7 +139,12 @@ async function connect() {
 }
 
 async function openSocket() {
-  const { port, token } = await settings()
+  const { port, token, paused: storedPaused } = await settings()
+  if (paused || storedPaused) {
+    paused = true
+    publish({ bridgePort: port, paired: Boolean(token), connected: false })
+    return
+  }
   publish({ bridgePort: port, phase: "connecting", error: null, paired: Boolean(token) })
 
   let ws
@@ -171,7 +191,8 @@ async function openSocket() {
         hello()
         return
       case "pair-ok":
-        await chrome.storage.local.set({ token: message.token })
+        paused = false
+        await chrome.storage.local.set({ token: message.token, paused: false })
         publish({ paired: true, phase: "connected", error: null })
         hello()
         return
@@ -183,7 +204,7 @@ async function openSocket() {
         publish({ phase: "unpaired", paired: false, error: "pairing denied" })
         return
       case "auth-fail":
-        paused = true
+        setPaused(true)
         clearReconnectTimer()
         publish({
           phase: "error",
@@ -221,7 +242,7 @@ async function openSocket() {
       return
     }
     if (event.code === 1001 && event.reason === "replaced by a new connection") {
-      paused = true
+      setPaused(true)
       clearReconnectTimer()
       publish({
         connected: false,
@@ -551,7 +572,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse(status)
       return false
     case "pair":
-      paused = false
+      setPaused(false)
       pair(message.code)
         .then(() => sendResponse({ ok: true, status }))
         .catch((error) =>
@@ -562,7 +583,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         )
       return true
     case "pair-request":
-      paused = false
+      setPaused(false)
       requestApproval()
         .then(() => sendResponse({ ok: true, status }))
         .catch((error) =>
@@ -573,26 +594,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         )
       return true
     case "reconnect":
-      paused = false
-      clearReconnectTimer()
-      try {
-        socket?.close()
-      } catch {
-        socket = null
-      }
-      socket = null
+      setPaused(false)
+      closeCurrentSocket()
       void connect()
       sendResponse({ ok: true })
       return false
     case "disconnect":
-      paused = true
-      clearReconnectTimer()
-      try {
-        socket?.close()
-      } catch {
-        socket = null
-      }
-      socket = null
+      setPaused(true)
+      closeCurrentSocket()
       detachAllTabs().then((detached) => {
         publish({ connected: false, phase: "disconnected", error: null })
         sendResponse({ ok: true, detached })
@@ -604,14 +613,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       })
       return true
     case "forget":
-      paused = true
-      clearReconnectTimer()
-      try {
-        socket?.close()
-      } catch {
-        socket = null
-      }
-      socket = null
+      setPaused(true)
+      closeCurrentSocket()
       Promise.all([detachAllTabs(), chrome.storage.local.remove("token")]).then(() => {
         publish({ paired: false, connected: false, phase: "unpaired" })
         sendResponse({ ok: true })
