@@ -4,92 +4,304 @@
     <meta charset="utf-8" />
     <title>Tabsmith Browser Bridge</title>
     <style>
+      @font-face {
+        font-family: "Bricolage Grotesque";
+        font-style: normal;
+        font-weight: 500 700;
+        font-display: swap;
+        src: url(fonts/bricolage-grotesque.woff2) format("woff2");
+      }
+      @font-face {
+        font-family: "Instrument Sans";
+        font-style: normal;
+        font-weight: 400 600;
+        font-display: swap;
+        src: url(fonts/instrument-sans.woff2) format("woff2");
+      }
+      @font-face {
+        font-family: "JetBrains Mono";
+        font-style: normal;
+        font-weight: 400 500;
+        font-display: swap;
+        src: url(fonts/jetbrains-mono.woff2) format("woff2");
+      }
       :root {
-        color-scheme: dark;
+        color-scheme: light dark;
+        --color-ground: #fafaf8;
+        --color-sheet: #ffffff;
+        --color-white: #ffffff;
+        --color-ink: #18181b;
+        --color-strong: #3f3f46;
+        --color-sec: #52525b;
+        --color-muted: #68686f;
+        --color-faint: #a1a1aa;
+        --color-edge: #e4e4e7;
+        --color-w-rest: rgba(24, 24, 27, 0.05);
+        --color-w-hover: rgba(42, 55, 135, 0.074);
+        --color-w-well: rgba(24, 24, 27, 0.04);
+        --color-cobalt: #3d5afe;
+        --color-cobalt-wash: rgba(61, 90, 254, 0.05);
+        --color-accent-fg: #2843d6;
+        --color-for: #126e44;
+        --color-for-wash: rgba(22, 121, 76, 0.08);
+        --color-against: #c03838;
+        --color-against-wash: rgba(209, 67, 67, 0.06);
+        --color-caution: #8a5a16;
+        --color-caution-wash: rgba(138, 90, 22, 0.07);
+        --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+        --font-text: "Instrument Sans", system-ui, -apple-system, sans-serif;
+        --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+        --radius-sm: 6px;
+        --radius-md: 8px;
+        --radius-lg: 12px;
+        --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --color-ground: #141416;
+          --color-sheet: #1c1c1f;
+          --color-white: #1f1f23;
+          --color-ink: #ececee;
+          --color-strong: #d4d4d8;
+          --color-sec: #b4b4bb;
+          --color-muted: #9a9aa3;
+          --color-faint: #6e6e78;
+          --color-edge: #2c2c31;
+          --color-w-rest: rgba(255, 255, 255, 0.06);
+          --color-w-hover: rgba(160, 175, 255, 0.1);
+          --color-w-well: rgba(255, 255, 255, 0.045);
+          --color-cobalt: #4f68f5;
+          --color-cobalt-wash: rgba(79, 104, 245, 0.12);
+          --color-accent-fg: #9eacff;
+          --color-for: #52c98e;
+          --color-for-wash: rgba(82, 201, 142, 0.1);
+          --color-against: #f07a7a;
+          --color-against-wash: rgba(240, 122, 122, 0.1);
+          --color-caution: #e3ad62;
+          --color-caution-wash: rgba(227, 173, 98, 0.1);
+        }
+      }
+      * {
+        box-sizing: border-box;
       }
       body {
         margin: 0;
-        padding: 14px;
-        width: 290px;
-        font: 13px/1.45 -apple-system, system-ui, sans-serif;
-        background: #111;
-        color: #eee;
+        padding: 16px;
+        width: 312px;
+        background: var(--color-ground);
+        color: var(--color-ink);
+        font: 400 13px/1.45 var(--font-text);
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
       }
       h1 {
-        font-size: 13px;
-        margin: 0 0 10px;
-        letter-spacing: 0.02em;
+        font-family: var(--font-display);
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin: 0;
         display: flex;
         align-items: center;
         gap: 8px;
+        color: var(--color-ink);
       }
-      details {
-        margin-top: 8px;
+      h1 img {
+        display: block;
+        border-radius: var(--radius-sm);
       }
-      summary {
-        color: #888;
-        cursor: pointer;
-        font-size: 12px;
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 500;
+        background: var(--color-w-rest);
+        color: var(--color-sec);
+      }
+      .badge .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--color-faint);
+      }
+      .badge[data-state="connected"] {
+        background: var(--color-for-wash);
+        color: var(--color-for);
+      }
+      .badge[data-state="connected"] .dot {
+        background: var(--color-for);
+      }
+      .badge[data-state="error"] {
+        background: var(--color-against-wash);
+        color: var(--color-against);
+      }
+      .badge[data-state="error"] .dot {
+        background: var(--color-against);
+      }
+      .badge[data-state="pairing"] {
+        background: var(--color-cobalt-wash);
+        color: var(--color-accent-fg);
+      }
+      .badge[data-state="pairing"] .dot {
+        background: var(--color-cobalt);
       }
       #status {
         white-space: pre-line;
-        background: #1a1a1a;
-        border: 1px solid #2a2a2a;
-        border-radius: 8px;
-        padding: 10px;
+        background: var(--color-sheet);
+        border: 1px solid var(--color-edge);
+        border-radius: var(--radius-lg);
+        padding: 10px 12px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        line-height: 1.55;
+        color: var(--color-sec);
+        font-variant-numeric: tabular-nums;
+      }
+      #status[data-state="error"] {
+        border-color: var(--color-against);
+        background: var(--color-against-wash);
+        color: var(--color-against);
       }
       .row {
         display: flex;
         gap: 6px;
         margin-top: 8px;
       }
+      details {
+        margin-top: 10px;
+      }
+      summary {
+        color: var(--color-muted);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 2px 0;
+        user-select: none;
+        transition: color 150ms var(--ease-ui);
+      }
+      summary:hover {
+        color: var(--color-ink);
+      }
       input {
         flex: 1;
-        background: #1a1a1a;
-        color: #eee;
-        border: 1px solid #333;
-        border-radius: 6px;
-        padding: 7px 8px;
-        font: inherit;
-        letter-spacing: 0.12em;
+        min-width: 0;
+        height: 32px;
+        background: var(--color-w-rest);
+        color: var(--color-ink);
+        border: 1px solid transparent;
+        border-radius: var(--radius-md);
+        padding: 0 10px;
+        font: 400 13px/1 var(--font-mono);
+        letter-spacing: 0.14em;
+        outline: none;
+        transition:
+          background-color 150ms var(--ease-ui),
+          border-color 150ms var(--ease-ui);
+      }
+      input::placeholder {
+        color: var(--color-muted);
+        letter-spacing: 0;
+        font-family: var(--font-text);
+      }
+      input:focus {
+        background: var(--color-w-hover);
+        border-color: var(--color-cobalt);
       }
       button {
-        background: #2f6feb;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 32px;
+        padding: 0 12px;
         border: 0;
-        color: #fff;
-        border-radius: 6px;
-        padding: 7px 10px;
-        font: inherit;
+        border-radius: var(--radius-md);
+        font: 500 13px/1 var(--font-text);
+        white-space: nowrap;
         cursor: pointer;
+        background: var(--color-ink);
+        color: var(--color-white);
+        transition:
+          background-color 150ms var(--ease-ui),
+          color 150ms var(--ease-ui),
+          transform 150ms var(--ease-ui),
+          opacity 150ms var(--ease-ui);
+      }
+      button:hover:not(:disabled) {
+        background: var(--color-strong);
+      }
+      button:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--color-cobalt);
+        outline-offset: 1px;
+      }
+      button.full {
+        flex: 1;
+        height: 36px;
       }
       button.secondary {
-        background: #2a2a2a;
-        color: #ddd;
+        flex: 1;
+        background: var(--color-w-rest);
+        color: var(--color-ink);
+      }
+      button.secondary:hover:not(:disabled) {
+        background: var(--color-w-hover);
+      }
+      button.danger {
+        flex: 1;
+        background: var(--color-w-rest);
+        color: var(--color-against);
+      }
+      button.danger:hover:not(:disabled) {
+        background: var(--color-against-wash);
       }
       button:disabled {
-        opacity: 0.5;
-        cursor: default;
+        cursor: not-allowed;
+        background: var(--color-w-well);
+        color: var(--color-faint);
       }
       .muted {
-        color: #888;
-        font-size: 12px;
+        color: var(--color-muted);
+        font-size: 11.5px;
+        line-height: 1.45;
         margin-top: 10px;
       }
       code {
-        color: #bbb;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--color-accent-fg);
+        background: var(--color-cobalt-wash);
+        padding: 1px 5px;
+        border-radius: 4px;
       }
     </style>
   </head>
   <body>
-    <h1><img src="icons/icon-32.png" alt="" width="22" height="22" /> Tabsmith Browser Bridge</h1>
-    <div id="status">Loading…</div>
+    <header>
+      <h1><img src="icons/icon-32.png" alt="" width="20" height="20" /> Tabsmith</h1>
+      <span id="badge" class="badge" data-state="idle">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="badge-label">Idle</span>
+      </span>
+    </header>
+    <div id="status" data-state="idle">Loading…</div>
     <div class="row">
-      <button id="connect" type="button">Connect to Tabsmith</button>
+      <button id="connect" class="full" type="button">Connect to Tabsmith</button>
     </div>
     <details>
       <summary>Use a pairing code</summary>
       <div class="row">
-        <input id="code" placeholder="Pairing code" inputmode="numeric" maxlength="6" autocomplete="off" />
+        <input id="code" placeholder="6-digit code" inputmode="numeric" maxlength="6" autocomplete="off" />
         <button id="pair" type="button">Pair</button>
       </div>
       <div class="muted">Get a code from Tabsmith by asking the agent to call <code>browser_pair</code>.</div>
@@ -100,7 +312,7 @@
     </div>
     <div class="row">
       <button id="close-tabs" class="secondary" type="button">Close agent tabs</button>
-      <button id="forget" class="secondary" type="button">Forget token</button>
+      <button id="forget" class="danger" type="button">Forget token</button>
     </div>
     <div class="muted">
       Connect opens a local Tabsmith page where you approve this browser profile.

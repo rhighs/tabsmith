@@ -8,13 +8,27 @@ const approvalHtml = (title: string, body: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Tabsmith</title>
 <style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#08080a;color:#f4f4f5;font:15px/1.5 -apple-system,system-ui,sans-serif}
-main{width:min(420px,calc(100% - 40px));padding:28px;border:1px solid #2c2c36;border-radius:18px;background:#0f0f12}
-h1{font-size:18px;margin:0 0 6px}p{color:#a4a4ad;margin:0 0 20px}
-button{font:inherit;padding:9px 14px;border-radius:9px;border:0;cursor:pointer}
-.allow{background:#ef6642;color:#160b06}.deny{background:#26262a;color:#d4d4d8;margin-left:8px}
-code{color:#a4a4ad}.ok{color:#9cda7c}
-</style></head><body><main><h1>${title}</h1>${body}</main></body></html>`
+:root{color-scheme:light dark;--backdrop:#e9e9ec;--ground:#fafaf8;--sheet:#ffffff;--white:#ffffff;--ink:#18181b;--strong:#3f3f46;--sec:#52525b;--muted:#68686f;--edge:#e4e4e7;--w-rest:rgba(24,24,27,.05);--w-hover:rgba(42,55,135,.074);--cobalt:#3d5afe;--cobalt-wash:rgba(61,90,254,.06);--accent-fg:#2843d6;--for:#126e44;--for-wash:rgba(22,121,76,.08);--ease:cubic-bezier(.22,1,.36,1);--font-display:"Bricolage Grotesque",system-ui,sans-serif;--font-text:"Instrument Sans",system-ui,-apple-system,sans-serif;--font-mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{--backdrop:#0d0d0f;--ground:#141416;--sheet:#1c1c1f;--white:#1f1f23;--ink:#ececee;--strong:#d4d4d8;--sec:#b4b4bb;--muted:#9a9aa3;--edge:#2c2c31;--w-rest:rgba(255,255,255,.06);--w-hover:rgba(160,175,255,.1);--cobalt:#4f68f5;--cobalt-wash:rgba(79,104,245,.12);--accent-fg:#9eacff;--for:#52c98e;--for-wash:rgba(82,201,142,.1)}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--ground);color:var(--ink);font:400 15px/1.55 var(--font-text);-webkit-font-smoothing:antialiased}
+main{width:min(440px,calc(100% - 40px));padding:28px;border:1px solid var(--edge);border-radius:16px;background:var(--sheet)}
+.eyebrow{display:inline-flex;align-items:center;gap:6px;margin:0 0 12px;padding:3px 9px;border-radius:999px;background:var(--cobalt-wash);color:var(--accent-fg);font:500 11.5px/1.2 var(--font-mono);letter-spacing:.02em}
+.eyebrow i{width:6px;height:6px;border-radius:999px;background:var(--cobalt);display:inline-block}
+h1{font-family:var(--font-display);font-size:22px;font-weight:600;letter-spacing:-.02em;line-height:1.2;margin:0 0 8px}
+p{color:var(--sec);margin:0 0 20px}
+.hint{margin:18px 0 0;font-size:13px;color:var(--muted)}
+form{display:flex;gap:8px;flex-wrap:wrap}
+button{height:38px;padding:0 16px;border-radius:8px;border:0;font:500 14px/1 var(--font-text);cursor:pointer;transition:background-color 150ms var(--ease),color 150ms var(--ease),transform 150ms var(--ease)}
+button:active{transform:scale(.97)}
+button:focus-visible{outline:2px solid var(--cobalt);outline-offset:2px}
+.allow{background:var(--ink);color:var(--white)}
+.allow:hover{background:var(--strong)}
+.deny{background:var(--w-rest);color:var(--ink)}
+.deny:hover{background:var(--w-hover)}
+code{font-family:var(--font-mono);font-size:.88em;color:var(--accent-fg);background:var(--cobalt-wash);padding:1px 5px;border-radius:4px}
+.ok{margin:0;padding:12px 14px;border-radius:10px;background:var(--for-wash);color:var(--for);font-weight:500}
+</style></head><body><main><div class="eyebrow"><i></i>Tabsmith Browser Bridge</div><h1>${title}</h1>${body}</main></body></html>`
 
 const pairPage = (id: string, token: string, message = "") => {
   const action = `/pair/${id}`
@@ -25,7 +39,7 @@ const pairPage = (id: string, token: string, message = "") => {
 <button class="allow" name="decision" value="allow">Allow Tabsmith</button>
 <button class="deny" name="decision" value="deny">Deny</button>
 </form>
-<p style="margin-top:18px">Only approve if you just clicked Connect in the Tabsmith extension.</p>`
+<p class="hint">Only approve if you just clicked Connect in the Tabsmith extension.</p>`
   return approvalHtml("Connect Tabsmith", body)
 }
 
