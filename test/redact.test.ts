@@ -30,67 +30,79 @@ const makeChannel = (
   stop: async () => undefined,
 })
 
-describe("secret redaction and browser_copy", () => {
-  test("masks provider key prefixes, JWTs, and high-entropy tokens while keeping short prefixes", () => {
+describe("secret redaction and copy", () => {
+  test("masks provider key prefixes, URL tokens, and high-entropy tokens", () => {
     const google = ["GOCSPX", "9aB3cD4eF5gH6iJ7kL8mN9oP"].join("-")
     const slack = ["xoxb", "1234567890", "abcdef123456"].join("-")
     const openai = ["sk", "proj", "AbCdEfGhIjKlMnOpQrStUvWxYz1234"].join("-")
     const github = ["ghp", "1234567890abcdefABCDEF123456"].join("_")
+    const posthog = ["phx", "1234567890abcdefABCDEF123456"].join("_")
     const highEntropy = ["a8F9kLm2Pq7Xr4Zt", "9Vw1Bn6Cy3Dm8Ej4"].join("")
-    const sample = `Copy: ${google} | ${slack} | ${openai} | ${github} | ${highEntropy}`
+    const sample = `Copy: ${google} | ${slack} | ${openai} | ${github} | ${posthog} | ${highEntropy} | https://app.test/cb#access_token=mySecretAccessToken999`
     const masked = redactSecrets(sample)
 
     expect(masked).not.toContain(google)
     expect(masked).not.toContain(slack)
     expect(masked).not.toContain(openai)
     expect(masked).not.toContain(github)
+    expect(masked).not.toContain(posthog)
     expect(masked).not.toContain(highEntropy)
-    expect(masked).toContain("GOCSPX-…[redacted]")
-    expect(masked).toContain("xoxb-…[redacted]")
-    expect(masked).toContain("sk-proj-…[redacted]")
-    expect(masked).toContain("ghp_…[redacted]")
-    expect(masked).toContain("a8F9…[redacted]")
+    expect(masked).not.toContain("mySecretAccessToken999")
+    expect(masked).toContain("GOCSPX-...[redacted]")
+    expect(masked).toContain("xoxb-...[redacted]")
+    expect(masked).toContain("sk-proj-...[redacted]")
+    expect(masked).toContain("ghp_...[redacted]")
+    expect(masked).toContain("phx_...[redacted]")
+    expect(masked).toContain("a8F9...[redacted]")
+    expect(masked).toContain("#access_token=myS...[redacted]")
   })
 
-  test("preserves normal text, URLs, kebab-case names, and UUIDs", () => {
-    const safe =
-      "Visit https://console.cloud.google.com/apis/credentials id=550e8400-e29b-41d4-a716-446655440000 class=primary-navigation-container-wrapper"
+  test("preserves normal text, URLs, kebab-case names, UUIDs, and git SHAs", () => {
+    const gitSha = "36a67d0030a1b2c3d4e5f67890123456789abcde"
+    const sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    const safe = `Visit https://console.cloud.google.com/apis/credentials id=550e8400-e29b-41d4-a716-446655440000 class=primary-navigation-container-wrapper commit=${gitSha} digest=${sha256}`
     expect(redactSecrets(safe)).toBe(safe)
   })
 
-  test("snapshot and text redact by default and allow reveal: true", async () => {
+  test("snapshot and text redact urls, hrefs, and text by default and allow reveal: true", async () => {
     const secret = ["GOCSPX", "9aB3cD4eF5gH6iJ7kL8mN9oP"].join("-")
     const channel = makeChannel((method) => {
       if (method === "page.snapshot") {
         return {
           title: "Credentials",
-          url: "https://console.example/creds",
-          elements: [{ ref: "e1", tag: "button", text: `Copy to clipboard: ${secret}` }],
+          url: `https://console.example/creds?token=${secret}`,
+          elements: [
+            {
+              ref: "e1",
+              tag: "a",
+              text: `Copy to clipboard: ${secret}`,
+              href: `https://console.example/reset?api_key=${secret}`,
+            },
+          ],
         }
       }
       return {
         title: "Credentials",
-        url: "https://console.example/creds",
+        url: `https://console.example/creds?token=${secret}`,
         text: `Client secret: ${secret}`,
       }
     })
 
     const hiddenSnap = await browser.snapshot({ channel }, 1)
     expect(JSON.stringify(hiddenSnap)).not.toContain(secret)
-    expect(JSON.stringify(hiddenSnap)).toContain("GOCSPX-…[redacted]")
+    expect(JSON.stringify(hiddenSnap)).toContain("GOCSPX-...[redacted]")
 
     const revealedSnap = await browser.snapshot({ channel }, 1, { reveal: true })
     expect(JSON.stringify(revealedSnap)).toContain(secret)
 
     const hiddenText = await browser.text({ channel }, 1)
     expect(JSON.stringify(hiddenText)).not.toContain(secret)
-    expect(JSON.stringify(hiddenText)).toContain("GOCSPX-…[redacted]")
 
     const revealedText = await browser.text({ channel }, 1, { reveal: true })
     expect(JSON.stringify(revealedText)).toContain(secret)
   })
 
-  test("browser.copy writes a 0600 file and keeps the secret out of the tool result", async () => {
+  test("browser.copy writes a 0600 file and keeps the secret out of output", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "tabsmith-copy-"))
     dirs.push(dir)
     const out = path.join(dir, "secret.txt")

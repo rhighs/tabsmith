@@ -58,6 +58,57 @@
       .join(" ")
       .slice(0, max)
 
+  const SKIP_TEXT_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"])
+
+  const visibleText = (node, max = 80) => {
+    if (!node) {
+      return ""
+    }
+    const parts = []
+    const walkText = (cur) => {
+      if (cur.nodeType === 3) {
+        const val = cur.nodeValue
+        if (val) {
+          parts.push(val)
+        }
+        return
+      }
+      if (cur.nodeType !== 1 || SKIP_TEXT_TAGS.has(cur.tagName)) {
+        return
+      }
+      if (cur.hasAttribute("hidden") || cur.getAttribute("aria-hidden") === "true") {
+        return
+      }
+      for (const child of cur.childNodes) {
+        walkText(child)
+      }
+    }
+    walkText(node)
+    return clean(parts.join(" "), max)
+  }
+
+  const clearRefsDeep = (root) => {
+    const tagged = root.querySelectorAll ? root.querySelectorAll("[data-tabsmith-ref]") : []
+    for (const node of tagged) {
+      node.removeAttribute("data-tabsmith-ref")
+    }
+    const nodes = root.querySelectorAll ? root.querySelectorAll("*") : []
+    for (const node of nodes) {
+      if (node.shadowRoot) {
+        clearRefsDeep(node.shadowRoot)
+      }
+      if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+        try {
+          if (node.contentDocument) {
+            clearRefsDeep(node.contentDocument)
+          }
+        } catch {
+          void 0
+        }
+      }
+    }
+  }
+
   const queryDeep = (root, selector, frames = []) => {
     try {
       const direct = root.querySelector(selector)
@@ -83,7 +134,9 @@
               return hit
             }
           }
-        } catch {}
+        } catch {
+          void 0
+        }
       }
     }
     return null
@@ -97,7 +150,7 @@
     for (const id of String(ids).trim().split(/\s+/)) {
       const target = doc.getElementById ? doc.getElementById(id) : null
       if (target) {
-        const text = clean(target.textContent || target.textContent || "")
+        const text = visibleText(target)
         if (text) {
           parts.push(text)
         }
@@ -110,7 +163,7 @@
     if (el.labels && el.labels.length > 0) {
       const text = clean(
         Array.from(el.labels)
-          .map((item) => item.textContent || item.textContent || "")
+          .map((item) => visibleText(item))
           .join(" "),
       )
       if (text) {
@@ -121,7 +174,7 @@
       try {
         const linked = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`)
         if (linked) {
-          const text = clean(linked.textContent || linked.textContent || "")
+          const text = visibleText(linked)
           if (text) {
             return text
           }
@@ -132,7 +185,7 @@
     }
     const parentLabel = el.closest ? el.closest("label") : null
     if (parentLabel && parentLabel !== el) {
-      const text = clean(parentLabel.textContent || parentLabel.textContent || "")
+      const text = visibleText(parentLabel)
       if (text) {
         return text
       }
@@ -151,7 +204,7 @@
     }
     const row = el.closest ? el.closest("tr, [role=row], li") : null
     if (row && row !== el) {
-      const rowText = clean(row.textContent || row.textContent || "", 48)
+      const rowText = visibleText(row, 48)
       if (rowText) {
         return `${el.tagName.toLowerCase()} (${rowText})`
       }
@@ -169,28 +222,35 @@
       return labelled
     }
     const tag = el.tagName.toLowerCase()
-    const visible = clean(el.textContent)
-    if (visible) {
-      return visible
+    if (tag === "select") {
+      const associated = nearestLabel(el, doc)
+      if (associated) {
+        return associated
+      }
+      if (el.selectedOptions && el.selectedOptions.length > 0) {
+        const opt = clean(el.selectedOptions[0]?.textContent || "")
+        if (opt) {
+          return opt
+        }
+      }
     }
-    if (!isPassword && (tag === "input" || tag === "textarea")) {
+    if (tag === "input" || tag === "textarea") {
+      const associated = nearestLabel(el, doc)
+      if (associated) {
+        return associated
+      }
       const type = String(el.type || el.getAttribute("type") || "").toLowerCase()
-      if (type !== "checkbox" && type !== "radio") {
+      if (!isPassword && type !== "checkbox" && type !== "radio") {
         const val = clean(el.value)
         if (val) {
           return val
         }
       }
-    }
-    if (tag === "select" && el.selectedOptions && el.selectedOptions.length > 0) {
-      const opt = clean(el.selectedOptions[0]?.textContent || "")
-      if (opt) {
-        return opt
+    } else if (tag !== "select") {
+      const visible = visibleText(el)
+      if (visible) {
+        return visible
       }
-    }
-    const associated = nearestLabel(el, doc)
-    if (associated) {
-      return associated
     }
     const attrs =
       el.getAttribute("placeholder") ||
@@ -207,19 +267,57 @@
     return fallbackRowHint(el)
   }
 
+  const isHiddenByAncestor = (el, win) => {
+    let cur = el
+    let guard = 0
+    while (cur && cur.nodeType === 1 && guard < 20) {
+      guard += 1
+      if (cur.hasAttribute("inert") || cur.getAttribute("aria-hidden") === "true") {
+        return true
+      }
+      const st = win.getComputedStyle(cur)
+      if (
+        st.display === "none" ||
+        st.visibility === "hidden" ||
+        st.visibility === "collapse" ||
+        st.opacity === "0"
+      ) {
+        return true
+      }
+      cur = cur.parentElement
+    }
+    return false
+  }
+
   const isInteractive = (el, style, rect, viewArea) => {
+    const tag = el.tagName.toLowerCase()
+    if (tag === "html" || tag === "body") {
+      return false
+    }
+    if (style.pointerEvents === "none") {
+      return false
+    }
+    const isHugeContainer =
+      viewArea > 0 &&
+      rect.width * rect.height > viewArea * 0.5 &&
+      Boolean(el.querySelector?.(CORE_SELECTOR))
+    if (STRUCTURAL_TAGS.has(tag) && isHugeContainer) {
+      return false
+    }
+    if (tag === "div" && isHugeContainer && !el.getAttribute("role")) {
+      return false
+    }
     if (el.matches?.(CORE_SELECTOR)) {
+      if (el.hasAttribute("tabindex") && !el.getAttribute("role") && isHugeContainer) {
+        return false
+      }
       return true
     }
     if (el.hasAttribute("onclick") || typeof el.onclick === "function") {
-      return true
+      return !isHugeContainer
     }
     if (style.cursor === "pointer") {
-      const tag = el.tagName.toLowerCase()
-      if (STRUCTURAL_TAGS.has(tag)) {
-        return false
-      }
-      if (viewArea > 0 && rect.width * rect.height > viewArea * 0.5) {
+      if (STRUCTURAL_TAGS.has(tag) || isHugeContainer) {
         return false
       }
       if (el.querySelector?.(CORE_SELECTOR)) {
@@ -230,15 +328,28 @@
     return false
   }
 
-  const computeFrameOffset = (frames) => {
-    let x = 0
-    let y = 0
-    for (const frame of frames) {
-      const r = frame.getBoundingClientRect()
-      x += r.left + (frame.clientLeft || 0)
-      y += r.top + (frame.clientTop || 0)
+  const frameContentBox = (frame, parentClip, parentOx, parentOy) => {
+    const fr = frame.getBoundingClientRect()
+    const win = frame.ownerDocument?.defaultView || window
+    const st = win.getComputedStyle(frame)
+    const padL = Number.parseFloat(st.paddingLeft) || 0
+    const padT = Number.parseFloat(st.paddingTop) || 0
+    const padR = Number.parseFloat(st.paddingRight) || 0
+    const padB = Number.parseFloat(st.paddingBottom) || 0
+    const left = parentOx + fr.left + (frame.clientLeft || 0) + padL
+    const top = parentOy + fr.top + (frame.clientTop || 0) + padT
+    const right = parentOx + fr.right - (frame.clientLeft || 0) - padR
+    const bottom = parentOy + fr.bottom - (frame.clientTop || 0) - padB
+    return {
+      offsetX: left,
+      offsetY: top,
+      clip: {
+        left: Math.max(parentClip.left, left),
+        top: Math.max(parentClip.top, top),
+        right: Math.min(parentClip.right, right),
+        bottom: Math.min(parentClip.bottom, bottom),
+      },
     }
-    return { x, y }
   }
 
   const scopeSelector =
@@ -249,6 +360,7 @@
       : null
   const rawLimit = typeof options.limit === "number" ? Math.round(options.limit) : 200
   const limit = Math.max(1, Math.min(500, rawLimit))
+  const keepExistingRefs = Boolean(scopeSelector || filterText)
 
   let startNode = document
   let startFrames = []
@@ -261,24 +373,32 @@
     startFrames = found.frames
   }
 
-  const refs = new Map()
+  const epoch = (typeof window.__tabsmithEpoch === "number" ? window.__tabsmithEpoch : 0) + 1
+  window.__tabsmithEpoch = epoch
+
+  let refs
+  let nextRefIndex
+  if (keepExistingRefs && window.__tabsmithRefs instanceof Map) {
+    refs = window.__tabsmithRefs
+    nextRefIndex = typeof window.__tabsmithRefSeq === "number" ? window.__tabsmithRefSeq : refs.size
+  } else {
+    clearRefsDeep(document)
+    refs = new Map()
+    nextRefIndex = 0
+  }
+
   const seen = new WeakSet()
   const elements = []
+  const crossOriginFrames = []
   let total = 0
   const viewArea = window.innerWidth * window.innerHeight
 
-  const consider = (el, rootNode, doc, win, frames, offsetX, offsetY) => {
+  const consider = (el, rootNode, doc, win, frames, offsetX, offsetY, clip) => {
     if (el?.nodeType !== 1 || seen.has(el)) {
       return
     }
     seen.add(el)
-    if (el.hasAttribute("data-tabsmith-cursor") || el.hasAttribute("data-tabsmith-annotate")) {
-      return
-    }
-    if (
-      el.closest &&
-      (el.closest("[data-tabsmith-cursor]") || el.closest("[data-tabsmith-annotate]"))
-    ) {
+    if (el.hasAttribute("data-tabsmith-annotate") || el.closest?.("[data-tabsmith-annotate]")) {
       return
     }
 
@@ -287,9 +407,7 @@
     if (
       rect.width >= 4 &&
       rect.height >= 4 &&
-      style.visibility !== "hidden" &&
-      style.display !== "none" &&
-      style.opacity !== "0" &&
+      !isHiddenByAncestor(el, win) &&
       isInteractive(el, style, rect, viewArea)
     ) {
       const tag = el.tagName.toLowerCase()
@@ -311,12 +429,7 @@
           if (val) {
             value = val
           }
-        } else if (tag === "textarea") {
-          const val = clean(el.value)
-          if (val) {
-            value = val
-          }
-        } else if (tag === "select") {
+        } else if (tag === "textarea" || tag === "select") {
           const val = clean(el.value)
           if (val) {
             value = val
@@ -331,9 +444,10 @@
       if (!filterText || haystack.includes(filterText)) {
         total += 1
         if (elements.length < limit) {
-          const ref = `e${elements.length + 1}`
+          nextRefIndex += 1
+          const ref = `e${nextRefIndex}`
           el.setAttribute("data-tabsmith-ref", ref)
-          refs.set(ref, { el, frames })
+          refs.set(ref, { el, frames, epoch })
 
           const boxX = Math.round(rect.left + offsetX)
           const boxY = Math.round(rect.top + offsetY)
@@ -382,14 +496,20 @@
           ) {
             entry.expanded = Boolean(el.parentElement.open)
           }
+          if (el.required === true || el.getAttribute("aria-required") === "true") {
+            entry.required = true
+          }
+          if (el.getAttribute("aria-invalid") === "true") {
+            entry.invalid = true
+          }
           if (rootNode.activeElement === el || doc.activeElement === el) {
             entry.focused = true
           }
           if (
-            boxY + boxH < 0 ||
-            boxY > window.innerHeight ||
-            boxX + boxW < 0 ||
-            boxX > window.innerWidth
+            boxY + boxH <= clip.top ||
+            boxY >= clip.bottom ||
+            boxX + boxW <= clip.left ||
+            boxX >= clip.right
           ) {
             entry.offscreen = true
           }
@@ -399,33 +519,68 @@
     }
 
     if (el.shadowRoot) {
-      walkRoot(el.shadowRoot, doc, win, frames, offsetX, offsetY)
+      walkRoot(el.shadowRoot, doc, win, frames, offsetX, offsetY, clip)
     }
     if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
+      let childDoc = null
+      let childWin = null
       try {
-        const childDoc = el.contentDocument
-        const childWin = el.contentWindow
+        childDoc = el.contentDocument
+        childWin = el.contentWindow
         if (childDoc && childWin) {
-          const nextOffsetX = offsetX + rect.left + (el.clientLeft || 0)
-          const nextOffsetY = offsetY + rect.top + (el.clientTop || 0)
-          walkRoot(childDoc, childDoc, childWin, [...frames, el], nextOffsetX, nextOffsetY)
+          const next = frameContentBox(el, clip, offsetX, offsetY)
+          walkRoot(
+            childDoc,
+            childDoc,
+            childWin,
+            [...frames, el],
+            next.offsetX,
+            next.offsetY,
+            next.clip,
+          )
+          return
         }
       } catch {
-        return
+        childDoc = null
+      }
+      if (
+        !childDoc &&
+        rect.width >= 4 &&
+        rect.height >= 4 &&
+        (el.getAttribute("src") || childWin)
+      ) {
+        crossOriginFrames.push({
+          src: clean(el.getAttribute("src") || el.getAttribute("title") || "(cross-origin)", 160),
+          rect: {
+            x: Math.round(rect.left + offsetX),
+            y: Math.round(rect.top + offsetY),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+        })
       }
     }
   }
 
-  const walkRoot = (rootNode, doc, win, frames, offsetX, offsetY) => {
+  const walkRoot = (rootNode, doc, win, frames, offsetX, offsetY, clip) => {
     const list = rootNode.querySelectorAll ? rootNode.querySelectorAll("*") : []
     for (const child of list) {
-      consider(child, rootNode, doc, win, frames, offsetX, offsetY)
+      consider(child, rootNode, doc, win, frames, offsetX, offsetY, clip)
     }
   }
 
+  const rootClip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+  let startOffsetX = 0
+  let startOffsetY = 0
+  let startClip = rootClip
+  for (const frame of startFrames) {
+    const next = frameContentBox(frame, startClip, startOffsetX, startOffsetY)
+    startOffsetX = next.offsetX
+    startOffsetY = next.offsetY
+    startClip = next.clip
+  }
   const startDoc = startNode.ownerDocument || document
   const startWin = startDoc.defaultView || window
-  const startOffset = computeFrameOffset(startFrames)
   if (startNode.nodeType === 1) {
     consider(
       startNode,
@@ -433,18 +588,38 @@
       startDoc,
       startWin,
       startFrames,
-      startOffset.x,
-      startOffset.y,
+      startOffsetX,
+      startOffsetY,
+      startClip,
     )
   }
-  walkRoot(startNode, startDoc, startWin, startFrames, startOffset.x, startOffset.y)
+  walkRoot(startNode, startDoc, startWin, startFrames, startOffsetX, startOffsetY, startClip)
+
+  const webmcpTools = []
+  try {
+    const forms = document.querySelectorAll("form[toolname]")
+    for (const form of forms) {
+      const name = clean(form.getAttribute("toolname"), 64)
+      if (name) {
+        webmcpTools.push({
+          name,
+          description: clean(form.getAttribute("tooldescription") || "", 120),
+        })
+      }
+    }
+  } catch {
+    void 0
+  }
 
   window.__tabsmithRefs = refs
+  window.__tabsmithRefSeq = nextRefIndex
   return {
     title: document.title,
     url: location.href,
     elements,
     total,
     ...(total > elements.length ? { truncated: true } : {}),
+    ...(crossOriginFrames.length > 0 ? { crossOriginFrames } : {}),
+    ...(webmcpTools.length > 0 ? { webmcpTools } : {}),
   }
 }

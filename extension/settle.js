@@ -7,34 +7,65 @@ const DEFAULT_QUIET_MS = 120
 const DEFAULT_SETTLE_MAX_MS = 2_000
 const POLL_STEP_MS = 50
 
+export function waitForNextCompleteHandle(tabId, timeoutMs = DEFAULT_LOAD_TIMEOUT_MS) {
+  let cancel = () => undefined
+  const promise = new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+      chrome.tabs.onRemoved.removeListener(onRemoved)
+      chrome.debugger.onEvent.removeListener(onDebuggerEvent)
+      resolve(value)
+    }
+    cancel = () => finish(false)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    const onUpdated = (id, info) => {
+      if (id === tabId && info.status === "complete") {
+        finish(true)
+      }
+    }
+    const onRemoved = (id) => {
+      if (id === tabId) {
+        finish(false)
+      }
+    }
+    const onDebuggerEvent = (source, method) => {
+      if (source.tabId === tabId && method === "Page.navigatedWithinDocument") {
+        finish(true)
+      }
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    chrome.tabs.onRemoved.addListener(onRemoved)
+    chrome.debugger.onEvent.addListener(onDebuggerEvent)
+  })
+  return { promise, cancel }
+}
+
+export function waitForNextComplete(tabId, timeoutMs = DEFAULT_LOAD_TIMEOUT_MS) {
+  return waitForNextCompleteHandle(tabId, timeoutMs).promise
+}
+
 export async function waitForLoad(tabId, timeoutMs = DEFAULT_LOAD_TIMEOUT_MS) {
   if (hasPendingDialog(tabId)) {
     return true
   }
-  const tab = await chrome.tabs.get(tabId).catch(() => null)
-  if (tab?.status === "complete") {
-    return true
-  }
-  const outcome = await raceWithPendingDialog(tabId, waitForNextComplete(tabId, timeoutMs))
-  return outcome.interrupted ? false : Boolean(outcome.value)
-}
-
-export function waitForNextComplete(tabId, timeoutMs = DEFAULT_LOAD_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      chrome.tabs.onUpdated.removeListener(listener)
-      resolve(false)
-    }, timeoutMs)
-    const listener = (id, info) => {
-      if (id !== tabId || info.status !== "complete") {
-        return
-      }
-      clearTimeout(timer)
-      chrome.tabs.onUpdated.removeListener(listener)
-      resolve(true)
+  const waiter = waitForNextCompleteHandle(tabId, timeoutMs)
+  try {
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    if (!tab || tab.status === "complete") {
+      waiter.cancel()
+      return Boolean(tab)
     }
-    chrome.tabs.onUpdated.addListener(listener)
-  })
+    const outcome = await raceWithPendingDialog(tabId, waiter.promise)
+    return outcome.interrupted ? false : Boolean(outcome.value)
+  } finally {
+    waiter.cancel()
+  }
 }
 
 export function isSameDocumentNavigation(currentUrl, nextUrl) {
@@ -44,8 +75,7 @@ export function isSameDocumentNavigation(currentUrl, nextUrl) {
     return (
       before.origin === after.origin &&
       before.pathname === after.pathname &&
-      before.search === after.search &&
-      before.hash !== after.hash
+      before.search === after.search
     )
   } catch {
     return false
@@ -78,12 +108,12 @@ async function waitForDomQuiet(tabId, quietMs, capMs) {
       observer = new MutationObserver((records) => {
         for (const rec of records) {
           const node = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target?.parentElement
-          if (node && typeof node.closest === "function" && node.closest("[data-tabsmith-cursor]")) continue
+          if (node && typeof node.closest === "function" && node.closest("[data-tabsmith-annotate]")) continue
           schedule()
           return
         }
       })
-      observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true })
+      observer.observe(root, { childList: true, subtree: true })
     }
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", schedule, { once: true })
@@ -113,12 +143,13 @@ export async function settlePage(tabId, options = {}) {
     if (remaining <= 0 || hasPendingDialog(tabId)) {
       return false
     }
+    let raceTimer
     try {
-      const quietRun = waitForDomQuiet(tabId, quietMs, remaining).catch(() => false)
-      const outcome = await raceWithPendingDialog(
-        tabId,
-        Promise.race([quietRun, delay(remaining + 80).then(() => false)]),
-      )
+      const capPromise = new Promise((resolve) => {
+        raceTimer = setTimeout(() => resolve(false), remaining + 80)
+      })
+      const quietRun = waitForDomQuiet(tabId, quietMs, remaining)
+      const outcome = await raceWithPendingDialog(tabId, Promise.race([quietRun, capPromise]))
       if (outcome.interrupted) {
         return false
       }
@@ -131,6 +162,10 @@ export async function settlePage(tabId, options = {}) {
         return false
       }
       await delay(Math.min(100, stillLeft))
+    } finally {
+      if (raceTimer) {
+        clearTimeout(raceTimer)
+      }
     }
   }
   return false
@@ -145,7 +180,7 @@ export function normalizeWaitFor(raw) {
     if (!trimmed) {
       return null
     }
-    return { any: trimmed, timeoutMs: DEFAULT_WAIT_TIMEOUT_MS }
+    return { any: trimmed, state: "visible", timeoutMs: DEFAULT_WAIT_TIMEOUT_MS }
   }
   if (typeof raw !== "object") {
     return null
@@ -157,18 +192,26 @@ export function normalizeWaitFor(raw) {
   if (!selector && !text && !url) {
     return null
   }
+  const rawState = typeof raw.state === "string" ? raw.state.trim().toLowerCase() : ""
+  const state =
+    rawState === "attached" ||
+    rawState === "visible" ||
+    rawState === "hidden" ||
+    rawState === "detached"
+      ? rawState
+      : "attached"
   const timeoutMs =
     typeof raw.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0
       ? Math.min(Math.round(raw.timeoutMs), 120_000)
       : DEFAULT_WAIT_TIMEOUT_MS
-  return { selector, text, url, timeoutMs }
+  return { selector, text, url, state, timeoutMs }
 }
 
 export function urlMatchesPattern(actual, pattern) {
-  const regexMatch = /^\/(.+)\/([a-z]*)$/.exec(pattern)
-  if (regexMatch) {
+  if (pattern.startsWith("re:")) {
+    const body = pattern.slice(3)
     try {
-      return new RegExp(regexMatch[1], regexMatch[2]).test(actual)
+      return new RegExp(body).test(actual)
     } catch {
       return actual.includes(pattern)
     }
@@ -183,10 +226,10 @@ export function urlMatchesPattern(actual, pattern) {
 function describeWaitFor(spec) {
   const parts = []
   if (spec.selector) {
-    parts.push(`selector ${JSON.stringify(spec.selector)}`)
+    parts.push(`selector ${JSON.stringify(spec.selector)} (${spec.state})`)
   }
   if (spec.text) {
-    parts.push(`text ${JSON.stringify(spec.text)}`)
+    parts.push(`text ${JSON.stringify(spec.text)} (${spec.state})`)
   }
   if (spec.url) {
     parts.push(`url matching ${JSON.stringify(spec.url)}`)
@@ -202,29 +245,92 @@ async function checkDomCondition(tabId, spec) {
     const selector = ${JSON.stringify(spec.selector ?? null)}
     const text = ${JSON.stringify(spec.text ?? null)}
     const any = ${JSON.stringify(spec.any ?? null)}
-    if (selector) {
-      let found = false
+    const state = ${JSON.stringify(spec.state ?? "attached")}
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false
+      const win = el.ownerDocument?.defaultView || window
+      const st = win.getComputedStyle(el)
+      if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") return false
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }
+    const queryDeep = (root, sel) => {
       try {
-        found = Boolean(document.querySelector(selector))
+        const hit = root.querySelector(sel)
+        if (hit) return hit
       } catch {
-        throw new Error("invalid waitFor selector: " + selector)
+        throw new Error("invalid waitFor selector: " + sel)
       }
-      if (!found) return false
+      const nodes = root.querySelectorAll ? root.querySelectorAll("*") : []
+      for (const node of nodes) {
+        if (node.shadowRoot) {
+          const hit = queryDeep(node.shadowRoot, sel)
+          if (hit) return hit
+        }
+        if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+          try {
+            if (node.contentDocument) {
+              const hit = queryDeep(node.contentDocument, sel)
+              if (hit) return hit
+            }
+          } catch {
+            void 0
+          }
+        }
+      }
+      return null
+    }
+    const collectText = (root, chunks) => {
+      if (root.body) {
+        chunks.push(String(root.body.innerText || ""))
+      } else if (root.textContent) {
+        chunks.push(String(root.textContent || ""))
+      }
+      const nodes = root.querySelectorAll ? root.querySelectorAll("*") : []
+      for (const node of nodes) {
+        if (node.shadowRoot) collectText(node.shadowRoot, chunks)
+        if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+          try {
+            if (node.contentDocument) collectText(node.contentDocument, chunks)
+          } catch {
+            void 0
+          }
+        }
+      }
+    }
+    if (selector) {
+      const hit = queryDeep(document, selector)
+      if (state === "detached") {
+        if (hit) return false
+      } else if (state === "hidden") {
+        if (hit && isVisible(hit)) return false
+      } else if (state === "visible") {
+        if (!hit || !isVisible(hit)) return false
+      } else {
+        if (!hit) return false
+      }
     }
     if (text) {
-      const bodyText = document.body ? String(document.body.innerText || "") : ""
-      if (!bodyText.includes(text)) return false
+      const chunks = []
+      collectText(document, chunks)
+      const present = chunks.join("\\n").includes(text)
+      if (state === "hidden" || state === "detached") {
+        if (present) return false
+      } else if (!present) {
+        return false
+      }
     }
     if (any) {
-      let bySelector = false
+      let bySelector = null
       try {
-        bySelector = Boolean(document.querySelector(any))
+        bySelector = queryDeep(document, any)
       } catch {
-        bySelector = false
+        bySelector = null
       }
-      if (bySelector) return true
-      const bodyText = document.body ? String(document.body.innerText || "") : ""
-      return bodyText.includes(any)
+      if (bySelector && isVisible(bySelector)) return true
+      const chunks = []
+      collectText(document, chunks)
+      return chunks.join("\\n").includes(any)
     }
     return true
   })()`

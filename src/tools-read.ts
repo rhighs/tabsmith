@@ -1,11 +1,17 @@
+import { chmod, mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { bestEffort } from "./best-effort.ts"
 import {
+  formatElementLine,
   formatSnapshot,
   formatText,
+  type ScreenshotViewport,
+  type SnapshotElement,
   type SnapshotPayload,
   type TextPayload,
   type ToolContentPart,
 } from "./format.ts"
-import { redactSnapshot, redactTextPayload } from "./redact.ts"
+import { redactElement, redactSecrets, redactSnapshot, redactTextPayload } from "./redact.ts"
 import { requestTimeoutFor, type ToolResult, type ToolState, type WaitForInput } from "./tools.ts"
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -38,6 +44,7 @@ export const open = async (
     readonly urls?: readonly string[] | undefined
     readonly active?: boolean | undefined
     readonly keepOpen?: boolean | undefined
+    readonly idOnly?: boolean | undefined
   } = {},
 ): Promise<ToolResult> => {
   try {
@@ -53,6 +60,9 @@ export const open = async (
         ...shared,
       })
       const tabs = response.tabs ?? []
+      if (options.idOnly) {
+        return ok(tabs.map((tab) => String(tab.id ?? "")).join("\n"), { tabs })
+      }
       const lines = tabs.map((tab) => {
         const group = tab.groupId != null ? ` in group ${tab.groupId}` : ""
         return `Opened tab [${tab.id ?? "?"}] ${tab.url ?? "about:blank"}${group}`
@@ -63,6 +73,9 @@ export const open = async (
       url,
       ...shared,
     })
+    if (options.idOnly) {
+      return ok(String(tab.id ?? ""), { tab })
+    }
     const group = tab.groupId != null ? ` in group ${tab.groupId}` : ""
     return ok(`Opened tab [${tab.id ?? "?"}] ${tab.url ?? url ?? "about:blank"}${group}`, { tab })
   } catch (error) {
@@ -76,6 +89,7 @@ export const close = async (
     readonly tabId?: number | undefined
     readonly tabIds?: readonly number[] | undefined
     readonly all?: boolean | undefined
+    readonly force?: boolean | undefined
   } = {},
 ): Promise<ToolResult> => {
   try {
@@ -84,6 +98,7 @@ export const close = async (
       ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
       ...(input.tabIds && input.tabIds.length > 0 ? { tabIds: input.tabIds } : {}),
       ...(input.all === true ? { all: true } : {}),
+      ...(input.force === true ? { force: true } : {}),
     })
     const closed = response.closed ?? []
     if (closed.length === 0) {
@@ -106,6 +121,9 @@ export const snapshot = async (
     readonly scope?: string | undefined
     readonly filter?: string | undefined
     readonly limit?: number | undefined
+    readonly diff?: boolean | undefined
+    readonly ax?: boolean | undefined
+    readonly boxes?: boolean | undefined
   } = {},
 ): Promise<ToolResult> => {
   try {
@@ -117,7 +135,10 @@ export const snapshot = async (
       ...(options.scope === undefined ? {} : { scope: options.scope }),
       ...(options.filter === undefined ? {} : { filter: options.filter }),
       ...(options.limit === undefined ? {} : { limit: options.limit }),
+      ...(options.diff === true ? { diff: true } : {}),
+      ...(options.ax === true ? { ax: true } : {}),
     }
+    const fmtOpts = { boxes: options.boxes === true }
     if (options.tabIds && options.tabIds.length > 0) {
       const raw = await state.channel.request<{ results?: MultiTabEntry<SnapshotPayload>[] }>(
         "page.snapshot",
@@ -133,7 +154,7 @@ export const snapshot = async (
       })
       const blocks = results.map((entry) =>
         entry.ok
-          ? `=== Tab [${entry.tabId}] ===\n${formatSnapshot(entry)}`
+          ? `=== Tab [${entry.tabId}] ===\n${formatSnapshot(entry, fmtOpts)}`
           : `=== Tab [${entry.tabId}] ===\nerror: ${entry.error ?? "snapshot failed"}`,
       )
       return ok(blocks.join("\n\n"), { results })
@@ -144,7 +165,7 @@ export const snapshot = async (
       requestTimeoutFor(options.waitFor),
     )
     const result = options.reveal === true ? raw : redactSnapshot(raw)
-    return ok(formatSnapshot(result), { ...result })
+    return ok(formatSnapshot(result, fmtOpts), { ...result })
   } catch (error) {
     return fail(`Cannot snapshot the page: ${describe(error)}`, error)
   }
@@ -208,6 +229,78 @@ export const text = async (
   }
 }
 
+export const evalCode = async (
+  state: ToolState,
+  input: {
+    readonly tabId?: number | undefined
+    readonly expression: string
+    readonly out?: string | undefined
+    readonly reveal?: boolean | undefined
+  },
+): Promise<ToolResult> => {
+  try {
+    const raw = await state.channel.request<{ tabId?: number; type?: string; value?: string }>(
+      "page.eval",
+      {
+        tabId: input.tabId,
+        ...sessionField(state),
+        expression: input.expression,
+      },
+    )
+    const textValue = raw.value ?? ""
+    if (input.out && input.out.trim().length > 0) {
+      const target = path.resolve(input.out.trim())
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, textValue, { mode: 0o600 })
+      await bestEffort("tightening eval output file permissions", () => chmod(target, 0o600))
+      const bytes = Buffer.byteLength(textValue, "utf8")
+      return ok(
+        `Evaluated on tab [${raw.tabId ?? "?"}] (${raw.type ?? "unknown"}), wrote ${bytes} byte(s) to ${target} (mode 0600)`,
+        { tabId: raw.tabId, type: raw.type, path: target, bytes },
+      )
+    }
+    const safe = input.reveal === true ? textValue : redactSecrets(textValue)
+    return ok(safe, { tabId: raw.tabId, type: raw.type, value: safe })
+  } catch (error) {
+    return fail(`Cannot evaluate expression: ${describe(error)}`, error)
+  }
+}
+
+export const viewport = async (
+  state: ToolState,
+  input: {
+    readonly tabId?: number | undefined
+    readonly width?: number | undefined
+    readonly height?: number | undefined
+    readonly dpr?: number | undefined
+    readonly mobile?: boolean | undefined
+    readonly colorScheme?: string | undefined
+    readonly reset?: boolean | undefined
+  },
+): Promise<ToolResult> => {
+  try {
+    const result = await state.channel.request<{
+      tabId?: number
+      reset?: boolean
+      width?: number
+      height?: number
+      dpr?: number
+    }>("page.viewport", { ...input, ...sessionField(state) })
+    if (result.reset) {
+      return ok(`Reset viewport emulation on tab [${result.tabId ?? "?"}]`, { result })
+    }
+    return ok(
+      `Viewport on tab [${result.tabId ?? "?"}]: ${result.width ?? "?"}x${result.height ?? "?"} @${result.dpr ?? 1}x`,
+      { result },
+    )
+  } catch (error) {
+    return fail(`Cannot update viewport: ${describe(error)}`, error)
+  }
+}
+
+const formatViewportMeta = (vp?: ScreenshotViewport): string =>
+  vp?.width && vp?.height ? ` (${vp.width}x${vp.height} @${vp.devicePixelRatio ?? 1}x)` : ""
+
 export const screenshot = async (
   state: ToolState,
   tabId: number | undefined,
@@ -215,6 +308,12 @@ export const screenshot = async (
     readonly tabIds?: readonly number[] | undefined
     readonly waitFor?: WaitForInput | undefined
     readonly annotate?: boolean | undefined
+    readonly fullPage?: boolean | undefined
+    readonly format?: "png" | "jpeg" | "webp" | undefined
+    readonly quality?: number | undefined
+    readonly ref?: string | undefined
+    readonly selector?: string | undefined
+    readonly reveal?: boolean | undefined
   } = {},
 ): Promise<ToolResult> => {
   try {
@@ -223,11 +322,24 @@ export const screenshot = async (
       ...sessionField(state),
       ...(options.tabIds && options.tabIds.length > 0 ? { tabIds: options.tabIds } : {}),
       ...(options.waitFor === undefined ? {} : { waitFor: options.waitFor }),
-      ...(options.annotate === undefined ? {} : { annotate: options.annotate }),
+      ...(options.annotate === true ? { annotate: true } : {}),
+      ...(options.fullPage === true ? { fullPage: true } : {}),
+      ...(options.format === undefined ? {} : { format: options.format }),
+      ...(options.quality === undefined ? {} : { quality: options.quality }),
+      ...(options.ref === undefined ? {} : { ref: options.ref }),
+      ...(options.selector === undefined ? {} : { selector: options.selector }),
     }
+    const mimeFor = (fmt?: string) =>
+      fmt === "jpeg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png"
+
     if (options.tabIds && options.tabIds.length > 0) {
       const raw = await state.channel.request<{
-        results?: MultiTabEntry<{ readonly data?: string; readonly annotated?: boolean }>[]
+        results?: MultiTabEntry<{
+          readonly data?: string
+          readonly format?: string
+          readonly annotated?: boolean
+          readonly viewport?: ScreenshotViewport
+        }>[]
       }>("page.screenshot", params, requestTimeoutFor(options.waitFor))
       const results = raw.results ?? []
       const content: ToolContentPart[] = []
@@ -239,10 +351,13 @@ export const screenshot = async (
           })
           continue
         }
-        const note = entry.annotated ? " (annotated with snapshot refs)" : ""
-        content.push({ type: "text", text: `Screenshot of tab [${entry.tabId}]${note}.` })
+        const note = entry.annotated ? " (annotated)" : ""
+        content.push({
+          type: "text",
+          text: `Screenshot of tab [${entry.tabId}]${formatViewportMeta(entry.viewport)}${note}.`,
+        })
         if (entry.data) {
-          content.push({ type: "image", data: entry.data, mimeType: "image/png" })
+          content.push({ type: "image", data: entry.data, mimeType: mimeFor(entry.format) })
         }
       }
       return {
@@ -251,7 +366,12 @@ export const screenshot = async (
         metadata: {
           results: results.map((entry) =>
             entry.ok
-              ? { tabId: entry.tabId, ok: true, ...(entry.annotated ? { annotated: true } : {}) }
+              ? {
+                  tabId: entry.tabId,
+                  ok: true,
+                  ...(entry.viewport ? { viewport: entry.viewport } : {}),
+                  ...(entry.annotated ? { annotated: true } : {}),
+                }
               : entry,
           ),
         },
@@ -260,18 +380,34 @@ export const screenshot = async (
     const result = await state.channel.request<{
       tabId?: number
       data?: string
+      format?: string
       annotated?: boolean
+      viewport?: ScreenshotViewport
+      elements?: readonly SnapshotElement[]
     }>("page.screenshot", params, requestTimeoutFor(options.waitFor))
     if (!result.data) {
       return ok("Screenshot returned no data.", { tabId: result.tabId })
     }
-    const note = result.annotated ? " (annotated with snapshot refs)" : ""
+    const note = result.annotated ? " (annotated)" : ""
+    const lines = [
+      `Screenshot of tab [${result.tabId ?? "?"}]${formatViewportMeta(result.viewport)}${note}.`,
+    ]
+    if (result.annotated && result.elements && result.elements.length > 0) {
+      const list = options.reveal === true ? result.elements : result.elements.map(redactElement)
+      for (const el of list) {
+        lines.push(formatElementLine(el, false))
+      }
+    }
     return {
       content: [
-        { type: "text", text: `Screenshot of tab [${result.tabId ?? "?"}]${note}.` },
-        { type: "image", data: result.data, mimeType: "image/png" },
+        { type: "text", text: lines.join("\n") },
+        { type: "image", data: result.data, mimeType: mimeFor(result.format) },
       ],
-      metadata: { tabId: result.tabId, ...(result.annotated ? { annotated: true } : {}) },
+      metadata: {
+        tabId: result.tabId,
+        ...(result.viewport ? { viewport: result.viewport } : {}),
+        ...(result.annotated ? { annotated: true } : {}),
+      },
     }
   } catch (error) {
     return fail(`Cannot take a screenshot: ${describe(error)}`, error)

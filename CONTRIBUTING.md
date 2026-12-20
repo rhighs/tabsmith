@@ -1,15 +1,15 @@
 # Contributing to Tabsmith
 
-`src/` holds the local bridge, MCP server, and CLI. `extension/` holds the MV3 Chrome extension (`Tabsmith Browser Bridge`). `test/` holds unit and contract tests; `script/e2e-chrome.mjs` runs real-Chrome acceptance checks.
+`src/` holds the local bridge daemon and CLI. `extension/` holds the MV3 Chrome extension (`Tabsmith Browser Bridge`). `test/` holds unit and contract tests; `script/e2e-chrome.mjs` runs real-Chrome acceptance checks.
 
 ## Toolchain
 
 | Tool | Pin | Recorded in |
 | --- | --- | --- |
-| Bun | `1.4.4` | Root `packageManager`, CI |
+| Bun | `1.4.4` | Root `packageManager` |
 | Biome | `2.6.4` | Root devDependencies, `biome.json` |
 | TypeScript | `5.9.3` | Root devDependencies, `tsconfig.json` |
-| ast-grep | `0.51.3` | CI, `.ast-grep/sgconfig.yml` |
+| ast-grep | `0.51.3` | `.ast-grep/sgconfig.yml` |
 | git-cliff | `2.14.2` | `cliff.toml` (release changelogs) |
 
 ```bash
@@ -18,7 +18,7 @@ bun install --frozen-lockfile
 
 ## Checks
 
-`bun run check` is the single check command, locally and in CI.
+`bun run check` is the single check command:
 
 ```bash
 bun run check
@@ -36,7 +36,7 @@ Set `E2E_PORT=47489` when a local `tabsmith` service is already listening on the
 
 ## Releases
 
-`bun run release:prepare X.Y.Z` bumps `package.json` and `extension/manifest.json` and commits `chore(release): prepare X.Y.Z`. It does not tag or push. A `vX.Y.Z` tag matching both manifests runs `.github/workflows/release.yml`, which fails on any drift. See [RELEASING.md](RELEASING.md).
+`bun run release:prepare X.Y.Z` bumps `package.json` and `extension/manifest.json` and commits `chore(release): prepare X.Y.Z`. It does not tag or push. Publish with `bun run publish vX.Y.Z`. See [RELEASING.md](RELEASING.md).
 
 ## Changelog
 

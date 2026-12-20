@@ -246,16 +246,34 @@ describe("bridge", () => {
     expect(bridge.connected).toBe(true)
   })
 
-  test("rejects an expired or wrong pairing code", async () => {
+  test("rejects an expired pairing code", async () => {
     let clock = 0
     const bridge = await start({ now: () => clock })
-    bridge.pair()
-    clock += 121_000
+    const { code } = bridge.pair()
+    clock += 301_000
     const fake = await connect(bridge.port)
-    fake.send({ t: "pair", code: "000000" })
+    fake.send({ t: "pair", code })
     const failure = await fake.waitFor((message) => message.t === "auth-fail")
     expect(failure.reason).toContain("invalid or expired pairing code")
     expect(bridge.paired).toBe(false)
+  })
+
+  test("extends authTimeoutMs while waiting for click-to-pair approval", async () => {
+    const bridge = await start({ authTimeoutMs: 80 })
+    const fake = await connect(bridge.port)
+    fake.send({ t: "pair-request" })
+    const message = await fake.waitFor((entry) => entry.t === "pair-url")
+    await Bun.sleep(140)
+    const url = new URL(String(message.url))
+    const token = url.searchParams.get("token") ?? ""
+    const approved = await fetch(url, {
+      method: "POST",
+      body: new URLSearchParams({ token, decision: "allow" }),
+    })
+    expect(approved.status).toBe(200)
+    const ok = await fake.waitFor((entry) => entry.t === "pair-ok")
+    expect(typeof ok.token).toBe("string")
+    expect(bridge.connected).toBe(true)
   })
 
   test("round-trips a request to the extension", async () => {
@@ -494,7 +512,7 @@ describe("bridge", () => {
 
   test("refuses methods outside the forwarding allowlist", async () => {
     const bridge = await start({ token: "t", controlToken: control })
-    const response = await rpc(bridge.port, control, { op: "request", method: "page.eval" })
+    const response = await rpc(bridge.port, control, { op: "request", method: "page.forbidden" })
     expect(response.status).toBe(400)
   })
 

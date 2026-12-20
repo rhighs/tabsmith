@@ -10,6 +10,7 @@ export const FORWARDABLE: ReadonlySet<string> = new Set([
   "tabs.open",
   "tabs.close",
   "tabs.group",
+  "tabs.activate",
   "session.close",
   "page.snapshot",
   "page.pointer",
@@ -19,23 +20,26 @@ export const FORWARDABLE: ReadonlySet<string> = new Set([
   "page.batch",
   "page.fill",
   "page.text",
+  "page.eval",
+  "page.viewport",
   "page.navigate",
   "page.screenshot",
   "page.copy",
   "page.dialog",
   "page.console",
   "page.network",
+  "page.networkBody",
   "extension.reload",
 ])
 
 export const SAFE_RETRY_METHODS: ReadonlySet<string> = new Set([
-  "status",
   "tabs.list",
   "page.snapshot",
   "page.text",
   "page.screenshot",
   "page.console",
   "page.network",
+  "page.networkBody",
 ])
 
 export const EXTENSION_CAPABILITIES = [

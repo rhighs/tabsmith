@@ -3,7 +3,7 @@ import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
 import { isStaleExtension } from "./bridge.ts"
 import type { PromiseBrowserChannel } from "./channel.ts"
-import { defaultCursor, diskExtensionVersion } from "./config.ts"
+import { diskExtensionVersion } from "./config.ts"
 import {
   buildObservedContent,
   type DialogPayload,
@@ -16,7 +16,10 @@ import type { DialogActionInput } from "./tools-inspect.ts"
 import { validateUploadFiles } from "./upload.ts"
 
 export type ObserveMode = "none" | "snapshot" | "text" | "screenshot"
+
 export type NavigateActionInput = "back" | "forward" | "reload"
+
+export type WaitForStateInput = "attached" | "visible" | "hidden" | "detached"
 
 export {
   type BatchStepInput,
@@ -31,11 +34,12 @@ export {
   type DialogActionInput,
   type DialogPolicyInput,
   dialog,
+  networkBody,
   networkLogs,
   type ScrollDirectionInput,
   scroll,
 } from "./tools-inspect.ts"
-export { close, open, screenshot, snapshot, text } from "./tools-read.ts"
+export { close, evalCode, open, screenshot, snapshot, text, viewport } from "./tools-read.ts"
 
 export type WaitForInput =
   | string
@@ -43,6 +47,7 @@ export type WaitForInput =
       readonly selector?: string | undefined
       readonly text?: string | undefined
       readonly url?: string | undefined
+      readonly state?: WaitForStateInput | undefined
       readonly timeoutMs?: number | undefined
     }
 
@@ -103,11 +108,11 @@ export const status = async (state: ToolState): Promise<ToolResult> => {
     }
     if (value.mode === "proxy") {
       const owner = value.owner ? ` (pid ${value.owner.pid})` : ""
-      lines.push(`bridge: shared instance on 127.0.0.1:${value.port}${owner}`)
+      lines.push(`bridge: shared daemon on 127.0.0.1:${value.port}${owner}`)
     }
     if (value.mode === "unavailable") {
-      lines.push(`bridge: unavailable — ${value.error ?? "no bridge owner"}`)
-      lines.push("hint: start the service with tabsmith service start (or tabsmith mcp)")
+      lines.push(`bridge: unavailable (${value.error ?? "no bridge daemon"})`)
+      lines.push("hint: start the daemon with tabsmith service start (or tabsmith daemon)")
     }
     if (value.mode !== "unavailable" && value.error) {
       lines.push(`error: ${value.error}`)
@@ -120,7 +125,7 @@ export const status = async (state: ToolState): Promise<ToolResult> => {
     lines.push(`extension disk version: ${diskVersion}`)
     if (stale) {
       lines.push(
-        `extension is stale (loaded ${loadedVersion ?? "unknown"}, on disk ${diskVersion}) — run tabsmith extension reload or reload Tabsmith Browser Bridge at chrome://extensions`,
+        `extension is stale (loaded ${loadedVersion ?? "unknown"}, on disk ${diskVersion}): run tabsmith extension reload or reload at chrome://extensions`,
       )
     }
     if (value.mode !== "unavailable" && !value.paired) {
@@ -172,19 +177,54 @@ export const pair = async (state: ToolState): Promise<ToolResult> => {
   }
 }
 
-export const tabs = async (state: ToolState): Promise<ToolResult> => {
+export const tabs = async (
+  state: ToolState,
+  options: {
+    readonly agentOnly?: boolean | undefined
+    readonly filter?: string | undefined
+    readonly limit?: number | undefined
+    readonly reveal?: boolean | undefined
+  } = {},
+): Promise<ToolResult> => {
   try {
-    const list = await state.channel.request<TabSummary[]>("tabs.list", sessionField(state))
+    const rawList = await state.channel.request<TabSummary[]>("tabs.list", sessionField(state))
+    const filter = options.filter?.trim().toLowerCase()
+    const reveal = options.reveal === true
+    let filtered = rawList.filter((tab) => {
+      if (options.agentOnly && !tab.agent && !tab.owned) {
+        return false
+      }
+      if (filter) {
+        const hay = `${tab.title ?? ""} ${tab.url ?? ""}`.toLowerCase()
+        if (!hay.includes(filter)) {
+          return false
+        }
+      }
+      return true
+    })
+    const total = filtered.length
+    if (typeof options.limit === "number" && options.limit > 0) {
+      filtered = filtered.slice(0, options.limit)
+    }
+    const list = reveal
+      ? filtered
+      : filtered.map((tab) => ({
+          ...tab,
+          ...(tab.title === undefined ? {} : { title: redactSecrets(tab.title) }),
+          ...(tab.url === undefined ? {} : { url: redactSecrets(tab.url) }),
+        }))
     if (list.length === 0) {
-      return ok("No open tabs.", { tabs: [] })
+      return ok("No matching open tabs.", { tabs: [], total: 0 })
     }
     const lines = list.map((tab) => {
       const mark = tab.active ? "*" : " "
       const group = tab.groupId !== undefined && tab.groupId !== -1 ? ` {group:${tab.groupId}}` : ""
       const tag = tab.owned ? " [yours]" : tab.agent ? " [agent]" : ""
-      return `${mark} [${tab.id ?? "?"}]${group}${tag} ${tab.title ?? "(untitled)"} — ${tab.url ?? "(url hidden)"}`
+      return `${mark} [${tab.id ?? "?"}]${group}${tag} ${tab.title ?? "(untitled)"} | ${tab.url ?? "(url hidden)"}`
     })
-    return ok(`${list.length} tab(s) (* = active):\n${lines.join("\n")}`, { tabs: list })
+    const countLabel =
+      total > list.length ? `${list.length} of ${total} tab(s)` : `${list.length} tab(s)`
+    return ok(`${countLabel} (* = active):\n${lines.join("\n")}`, { tabs: list, total })
   } catch (error) {
     return fail(`Cannot list tabs: ${describe(error)}`, error)
   }
@@ -205,20 +245,42 @@ export const group = async (state: ToolState, tabId: number | undefined): Promis
   }
 }
 
+export const activate = async (
+  state: ToolState,
+  tabId: number | undefined,
+): Promise<ToolResult> => {
+  try {
+    const result = await state.channel.request<{ tabId?: number; windowId?: number }>(
+      "tabs.activate",
+      { tabId, ...sessionField(state) },
+    )
+    return ok(`Activated tab [${result.tabId ?? "?"}]`, { result })
+  } catch (error) {
+    return fail(`Cannot activate the tab: ${describe(error)}`, error)
+  }
+}
+
 export const pointer = async (
   state: ToolState,
   input: {
     tabId?: number | undefined
     ref?: string | undefined
     selector?: string | undefined
+    targetText?: string | undefined
+    smartTarget?: string | undefined
     x?: number | undefined
     y?: number | undefined
     click?: boolean | undefined
+    button?: "left" | "right" | "middle" | undefined
+    modifiers?: string | undefined
     clickCount?: number | undefined
+    dragTo?:
+      | { ref?: string; selector?: string; smartTarget?: string; x?: number; y?: number }
+      | undefined
     clipboard?: boolean | undefined
     text?: string | undefined
     replace?: boolean | undefined
-    cursor?: boolean | undefined
+    keystrokes?: boolean | undefined
     dialog?: DialogActionInput | undefined
     dialogPrompt?: string | undefined
     waitFor?: WaitForInput | undefined
@@ -230,19 +292,22 @@ export const pointer = async (
     const payload = {
       ...input,
       ...sessionField(state),
-      cursor: input.cursor ?? defaultCursor(),
     }
     const raw = await state.channel.request<{
       tabId?: number
       x?: number
       y?: number
       clicked?: boolean
+      dragged?: boolean
+      button?: string
       clickCount?: number
       target?: string
       value?: string
       selectedLabel?: string
       urlChanged?: boolean
       url?: string
+      openedTabIds?: number[]
+      warning?: string
       hitTarget?: boolean
       hitElement?: string
       dialog?: DialogPayload
@@ -256,6 +321,7 @@ export const pointer = async (
           ...raw,
           ...(raw.target === undefined ? {} : { target: redactSecrets(raw.target) }),
           ...(raw.value === undefined ? {} : { value: redactSecrets(raw.value) }),
+          ...(raw.url === undefined ? {} : { url: redactSecrets(raw.url) }),
           ...(raw.selectedLabel === undefined
             ? {}
             : { selectedLabel: redactSecrets(raw.selectedLabel) }),
@@ -267,20 +333,32 @@ export const pointer = async (
         }
     const action = result.selectedLabel
       ? `Selected ${JSON.stringify(result.selectedLabel)} on`
-      : result.clicked
-        ? result.clickCount === 2
-          ? "Double-clicked"
-          : result.clickCount === 3
-            ? "Triple-clicked"
-            : "Clicked"
-        : "Moved the pointer to"
-    const target = result.target ? ` — ${result.target}` : ""
+      : result.dragged
+        ? "Dragged from"
+        : result.clicked
+          ? result.button === "right"
+            ? "Right-clicked"
+            : result.button === "middle"
+              ? "Middle-clicked"
+              : result.clickCount === 2
+                ? "Double-clicked"
+                : result.clickCount === 3
+                  ? "Triple-clicked"
+                  : "Clicked"
+          : "Moved the pointer to"
+    const target = result.target ? ` (${result.target})` : ""
     const lines = [`${action} (${result.x}, ${result.y}) on tab [${result.tabId ?? "?"}]${target}`]
     if (result.value !== undefined) {
       lines.push(`value: ${JSON.stringify(result.value)}`)
     }
     if (result.clicked && result.urlChanged) {
       lines.push(`url changed: ${result.url ?? ""}`)
+    }
+    if (result.openedTabIds && result.openedTabIds.length > 0) {
+      lines.push(`opened tab(s): ${result.openedTabIds.map((id) => `[${id}]`).join(", ")}`)
+    }
+    if (result.warning) {
+      lines.push(`warning: ${result.warning}`)
     }
     if (result.clicked && result.hitTarget === false) {
       lines.push(
@@ -295,7 +373,7 @@ export const pointer = async (
       metadata: { result },
     }
   } catch (error) {
-    return fail(`Cannot move the pointer: ${describe(error)}`, error)
+    return fail(`Cannot run pointer action: ${describe(error)}`, error)
   }
 }
 
@@ -322,6 +400,7 @@ export const key = async (
       repeat?: number
       urlChanged?: boolean
       url?: string
+      openedTabIds?: number[]
       dialog?: DialogPayload
       observation?: ObservationPayload
     }>("page.key", { ...input, ...sessionField(state) }, requestTimeoutFor(input.waitFor))
@@ -330,6 +409,7 @@ export const key = async (
     const redactedObs = reveal ? raw.observation : redactObservation(raw.observation)
     const result = {
       ...raw,
+      ...(reveal || raw.url === undefined ? {} : { url: redactSecrets(raw.url) }),
       ...(redactedDialog === undefined ? {} : { dialog: redactedDialog }),
       ...(redactedObs === undefined ? {} : { observation: redactedObs }),
     }
@@ -339,6 +419,9 @@ export const key = async (
     ]
     if (result.urlChanged) {
       lines.push(`url changed: ${result.url ?? ""}`)
+    }
+    if (result.openedTabIds && result.openedTabIds.length > 0) {
+      lines.push(`opened tab(s): ${result.openedTabIds.map((id) => `[${id}]`).join(", ")}`)
     }
     if (result.dialog) {
       lines.push(formatDialogLine(result.dialog))
@@ -440,6 +523,7 @@ export const navigate = async (
     const redactedObs = reveal ? raw.observation : redactObservation(raw.observation)
     const result = {
       ...raw,
+      ...(reveal || raw.url === undefined ? {} : { url: redactSecrets(raw.url) }),
       ...(redactedDialog === undefined ? {} : { dialog: redactedDialog }),
       ...(redactedObs === undefined ? {} : { observation: redactedObs }),
     }

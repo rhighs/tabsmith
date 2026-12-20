@@ -2,40 +2,20 @@ import { describe, expect, test } from "bun:test"
 import {
   checkBrand,
   checkCeilings,
+  checkCliSurface,
   checkComments,
+  checkDependenciesBoundary,
   checkLoopback,
   checkStdout,
-  checkSurfaceParity,
-  checkToolSurface,
   checkUnsafePatterns,
   checkVersion,
-  checkZodBoundary,
+  MAX_RUNTIME_DEPENDENCIES,
   MAX_SOURCE_LINES,
-  TOOL_COMMANDS,
+  REQUIRED_CLI_COMMANDS,
 } from "../scripts/guards.ts"
 
-const tools = [
-  "browser_status",
-  "browser_pair",
-  "browser_tabs",
-  "browser_open",
-  "browser_close",
-  "browser_group",
-  "browser_snapshot",
-  "browser_pointer",
-  "browser_scroll",
-  "browser_key",
-  "browser_dialog",
-  "browser_console",
-  "browser_network",
-  "browser_upload",
-  "browser_batch",
-  "browser_fill",
-  "browser_text",
-  "browser_copy",
-  "browser_navigate",
-  "browser_screenshot",
-]
+const cliWithAllCommands = () =>
+  `console.log('x')\n${REQUIRED_CLI_COMMANDS.map((cmd) => `case "${cmd}":`).join("\n")}`
 
 const base = (): Map<string, string> =>
   new Map([
@@ -43,14 +23,11 @@ const base = (): Map<string, string> =>
     ["src/channel.ts", "console.error('x')\n"],
     ["src/config.ts", "export const x = 1\n"],
     ["src/discovery.ts", "export const x = 1\n"],
-    ["src/server.ts", 'import { z } from "zod"\nconsole.error("x")\n'],
+    ["src/runtime.ts", "console.error('x')\n"],
     ["src/storage.ts", "writeFile(file, data, { mode: 0o600 })\n"],
     ["src/tools.ts", "export const x = 1\n"],
-    ["src/cli.ts", "console.log('x')\n"],
-    [
-      "src/server.ts",
-      `import { z } from "zod"\nconsole.error("x")\n${tools.map((name) => `server.registerTool("${name}"`).join("\n")}`,
-    ],
+    ["src/cli.ts", cliWithAllCommands()],
+    ["bunfig.toml", "[install]\nminimumReleaseAge = 604800\n"],
     [
       "extension/manifest.json",
       JSON.stringify({
@@ -85,22 +62,32 @@ describe("guards", () => {
     expect(checkLoopback(withFile("src/bridge.ts", 'hostname: "0.0.0.0"')).ok).toBe(false)
   })
 
-  test("stdout keeps MCP stdout clean", () => {
+  test("stdout reserves stdout for CLI modules", () => {
     expect(checkStdout(base()).ok).toBe(true)
-    expect(checkStdout(withFile("src/server.ts", "console.log('x')\nconsole.error('y')")).ok).toBe(
+    expect(checkStdout(withFile("src/runtime.ts", "console.log('x')\nconsole.error('y')")).ok).toBe(
       false,
     )
   })
 
-  test("zod is allowlisted only at the MCP boundary", () => {
-    expect(checkZodBoundary(base()).ok).toBe(true)
-    expect(checkZodBoundary(withFile("src/bridge.ts", 'import { z } from "zod"')).ok).toBe(false)
+  test("banned schema and MCP libraries are refused", () => {
+    expect(checkDependenciesBoundary(base()).ok).toBe(true)
+    expect(checkDependenciesBoundary(withFile("src/bridge.ts", 'import { z } from "zod"')).ok).toBe(
+      false,
+    )
+    expect(
+      checkDependenciesBoundary(
+        withFile("src/runtime.ts", 'import { McpServer } from "@modelcontextprotocol/sdk"'),
+      ).ok,
+    ).toBe(false)
   })
 
-  test("unsafe patterns are refused", () => {
+  test("unsafe patterns are refused across src and extension", () => {
     expect(checkUnsafePatterns(base()).ok).toBe(true)
     expect(checkUnsafePatterns(withFile("src/tools.ts", "const x: any = 1")).ok).toBe(false)
     expect(checkUnsafePatterns(withFile("src/tools.ts", "value as unknown as string")).ok).toBe(
+      false,
+    )
+    expect(checkUnsafePatterns(withFile("extension/tabs.js", "try { a() } catch {}")).ok).toBe(
       false,
     )
   })
@@ -111,39 +98,27 @@ describe("guards", () => {
     expect(checkComments(withFile("extension/background.js", "/* block */")).ok).toBe(false)
   })
 
-  test("ceilings fail a file over the non-blank line limit or with lifecycle scripts", () => {
+  test("ceilings fail over line limit, dependency limit, lifecycle scripts, or missing bunfig release age", () => {
     const long = `${"x\n".repeat(MAX_SOURCE_LINES + 1)}`
     const withBlankPadding = `${"x\n\n".repeat(MAX_SOURCE_LINES)}`
-    expect(checkCeilings(base(), ["a", "b"]).ok).toBe(true)
-    expect(checkCeilings(withFile("src/tools.ts", withBlankPadding), ["a", "b"]).ok).toBe(true)
-    expect(checkCeilings(withFile("src/tools.ts", long), ["a", "b"]).ok).toBe(false)
+    const atLimit = Array.from({ length: MAX_RUNTIME_DEPENDENCIES }, (_, i) => `dep-${i}`)
+    const overLimit = [...atLimit, "extra"]
+    expect(checkCeilings(base(), atLimit).ok).toBe(true)
+    expect(checkCeilings(base(), overLimit).ok).toBe(false)
+    expect(checkCeilings(withFile("src/tools.ts", withBlankPadding), atLimit).ok).toBe(true)
+    expect(checkCeilings(withFile("src/tools.ts", long), atLimit).ok).toBe(false)
     expect(
       checkCeilings(
         withFile("package.json", JSON.stringify({ scripts: { postinstall: "echo bad" } })),
-        ["a"],
+        ["effect"],
       ).ok,
     ).toBe(false)
+    expect(checkCeilings(withFile("bunfig.toml", "[install]\n"), ["effect"]).ok).toBe(false)
   })
 
-  test("tool surface needs the full unique set", () => {
-    expect(checkToolSurface(base()).ok).toBe(true)
-    expect(
-      checkToolSurface(withFile("src/server.ts", 'server.registerTool("browser_status"')).ok,
-    ).toBe(false)
-  })
-
-  test("surface parity requires a CLI command for every MCP tool", () => {
-    const commands = Object.values(TOOL_COMMANDS)
-    const covered = new Map(base())
-    covered.set(
-      "src/cli.ts",
-      `console.log('x')\n${commands.map((command) => `case "${command}":`).join("\n")}`,
-    )
-    expect(checkSurfaceParity(covered).ok).toBe(true)
-    expect(checkSurfaceParity(withFile("src/cli.ts", 'case "status":')).ok).toBe(false)
-    expect(
-      checkSurfaceParity(withFile("src/server.ts", 'server.registerTool("browser_extra"')).ok,
-    ).toBe(false)
+  test("cli surface requires every command", () => {
+    expect(checkCliSurface(base()).ok).toBe(true)
+    expect(checkCliSurface(withFile("src/cli.ts", 'case "status":')).ok).toBe(false)
   })
 
   test("brand requires MV3, Tabsmith manifest, tabs permission, and icons", () => {

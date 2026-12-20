@@ -1,25 +1,26 @@
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { Effect } from "effect"
 import { bestEffort } from "./best-effort.ts"
-import { asPromiseChannel, createBrowserChannel } from "./channel.ts"
-import { bridgePort, EXTENSION_ORIGIN, keepTabsOnClose, stateFile, storageFile } from "./config.ts"
-import { type HttpServer, startHttpServer } from "./http.ts"
-import { createMcpServer, logServer } from "./server.ts"
+import { asPromiseChannel, createBrowserChannel, type PromiseBrowserChannel } from "./channel.ts"
+import { bridgePort, EXTENSION_ORIGIN, stateFile, storageFile } from "./config.ts"
 import { createFileStorage } from "./storage.ts"
-import type * as browser from "./tools.ts"
 
 const TOKEN_KEY = "extension-token"
 
-export const createState = async (): Promise<browser.ToolState> => {
+export const logDaemon = (message: string) => console.error(`[tabsmith] ${message}`)
+
+export const createBridgeChannel = async (
+  options: { readonly proxyOnly?: boolean; readonly verbose?: boolean } = {},
+): Promise<PromiseBrowserChannel> => {
   const storage = createFileStorage(storageFile())
-  const channel = asPromiseChannel(
+  return asPromiseChannel(
     await Effect.runPromise(
       createBrowserChannel({
         port: bridgePort(),
         extensionOrigin: EXTENSION_ORIGIN,
         stateFile: stateFile(),
+        proxyOnly: options.proxyOnly === true,
         location: process.cwd(),
-        log: logServer,
+        log: options.verbose === true ? logDaemon : () => {},
         readExtensionToken: async () => {
           const stored = await storage.get(TOKEN_KEY)
           return typeof stored === "string" && stored.length > 0 ? stored : undefined
@@ -30,18 +31,22 @@ export const createState = async (): Promise<browser.ToolState> => {
       }),
     ),
   )
-  return { channel }
 }
 
-export async function startStdio(): Promise<void> {
-  const state = await createState()
-  const sessionId = crypto.randomUUID()
-  const server = createMcpServer(state, sessionId)
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  logServer(
-    `MCP server ready on stdio (bridge port ${state.channel.mode === "unavailable" ? "unavailable" : bridgePort()})`,
-  )
+export async function startDaemon(): Promise<void> {
+  const channel = await createBridgeChannel({ proxyOnly: false, verbose: true })
+  if (channel.mode !== "owner") {
+    const current = await channel.status()
+    const detail =
+      current.mode === "proxy" && current.owner
+        ? `bridge already owned by pid ${current.owner.pid} on 127.0.0.1:${current.port}`
+        : (current.error ?? `cannot bind 127.0.0.1:${bridgePort()}`)
+    logDaemon(`daemon exiting: ${detail}`)
+    await bestEffort("releasing the browser bridge", () => channel.stop())
+    process.exit(1)
+  }
+  const current = await channel.status()
+  logDaemon(`bridge daemon ready on 127.0.0.1:${current.port}`)
 
   let closing = false
   const shutdown = async () => {
@@ -49,34 +54,9 @@ export async function startStdio(): Promise<void> {
       return
     }
     closing = true
-    if (!keepTabsOnClose()) {
-      await bestEffort("closing stdio session tabs", () =>
-        state.channel.request("session.close", { sessionId }, 4_000),
-      )
-    }
-    await bestEffort("stopping the channel", () => state.channel.stop())
-    await bestEffort("closing the MCP server", () => server.close())
+    await bestEffort("stopping the browser bridge", () => channel.stop())
     process.exit(0)
-  }
-  transport.onclose = () => {
-    void shutdown()
   }
   process.on("SIGINT", () => void shutdown())
   process.on("SIGTERM", () => void shutdown())
-}
-
-export const serveHttp = (
-  options: { readonly port?: number; readonly path?: string } = {},
-): Promise<HttpServer> => startHttpServer(createState, createMcpServer, options)
-
-export async function startHttp(): Promise<void> {
-  const server = await serveHttp()
-  logServer(`MCP server ready over HTTP at ${server.url}`)
-
-  const shutdown = async () => {
-    await server.stop()
-    process.exit(0)
-  }
-  process.on("SIGINT", shutdown)
-  process.on("SIGTERM", shutdown)
 }

@@ -1,4 +1,5 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
 
@@ -24,24 +25,42 @@ const readStore = async (file: string): Promise<Store> => {
   }
 }
 
-export function createFileStorage(file: string): Storage {
-  let writing: Promise<void> = Promise.resolve()
-  const save = (store: Store) => {
-    writing = writing.then(async () => {
-      await mkdir(path.dirname(file), { recursive: true })
-      await writeFile(file, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 })
-      await bestEffort("tightening the state file permissions", () => chmod(file, 0o600))
-    })
-    return writing
+const atomicWriteJson = async (file: string, data: Store): Promise<void> => {
+  const dir = path.dirname(file)
+  await mkdir(dir, { recursive: true })
+  const temp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString("hex")}.tmp`)
+  try {
+    await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+    await bestEffort("tightening the state file permissions", () => chmod(temp, 0o600))
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
   }
+}
+
+export function createFileStorage(file: string): Storage {
+  let queue: Promise<void> = Promise.resolve()
+
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task, task)
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
   return {
     async get(key) {
       return (await readStore(file))[key]
     },
-    async set(key, value) {
-      const store = await readStore(file)
-      store[key] = value
-      await save(store)
+    set(key, value) {
+      return enqueue(async () => {
+        const store = await readStore(file)
+        store[key] = value
+        await atomicWriteJson(file, store)
+      })
     },
   }
 }

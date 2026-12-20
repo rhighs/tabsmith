@@ -12,10 +12,45 @@ const result = (errors: string[]): GuardResult => ({ ok: errors.length === 0, er
 
 export const MAX_SOURCE_LINES = 600
 export const MAX_EXTENSION_LINES = 600
-export const MAX_RUNTIME_DEPENDENCIES = 4
+export const MAX_RUNTIME_DEPENDENCIES = 2
 export const MAX_COMMENT_LINES = 0
 
-const CLI_STDOUT_FILES = new Set(["src/cli.ts", "src/cli-commands.ts", "src/cli-service.ts"])
+const CLI_STDOUT_FILES = new Set([
+  "src/cli.ts",
+  "src/cli-commands.ts",
+  "src/cli-service.ts",
+  "src/cli-doctor.ts",
+])
+
+export const REQUIRED_CLI_COMMANDS = [
+  "daemon",
+  "service",
+  "doctor",
+  "status",
+  "pair",
+  "tabs",
+  "open",
+  "close",
+  "group",
+  "activate",
+  "snapshot",
+  "text",
+  "eval",
+  "viewport",
+  "pointer",
+  "scroll",
+  "key",
+  "dialog",
+  "console",
+  "network",
+  "upload",
+  "batch",
+  "fill",
+  "copy",
+  "navigate",
+  "screenshot",
+  "extension",
+] as const
 
 const countNonBlankLines = (content: string): number =>
   content.split("\n").filter((line) => line.trim().length > 0).length
@@ -51,7 +86,7 @@ export function checkStdout(files: Files): GuardResult {
     "src/channel.ts",
     "src/config.ts",
     "src/discovery.ts",
-    "src/server.ts",
+    "src/runtime.ts",
     "src/storage.ts",
     "src/tools.ts",
   ]
@@ -65,38 +100,27 @@ export function checkStdout(files: Files): GuardResult {
       continue
     }
     if (content.includes("console.log(")) {
-      errors.push(`${file} must log to stderr, not stdout (MCP owns stdout)`)
+      errors.push(`${file} must log to stderr, not stdout`)
     }
   }
   if (!files.get("src/cli.ts")?.includes("console.log(")) {
     errors.push("src/cli.ts must own the human-readable stdout output")
   }
-  if (!files.get("src/server.ts")?.includes("console.error(")) {
-    errors.push("src/server.ts must log to stderr")
+  if (!files.get("src/runtime.ts")?.includes("console.error(")) {
+    errors.push("src/runtime.ts must log daemon messages to stderr")
   }
   return result(errors)
 }
 
-export function checkZodBoundary(files: Files): GuardResult {
+export function checkDependenciesBoundary(files: Files): GuardResult {
   const errors: string[] = []
-  const schemaLibraries = ["zod", "ajv", "joi", "yup", "valibot"]
+  const banned = ["@modelcontextprotocol/sdk", "zod", "ajv", "joi", "yup", "valibot"]
   for (const [file, content] of entries(files, (file) => file.startsWith("src/"))) {
-    for (const library of schemaLibraries) {
-      const imported =
-        content.includes(`from "${library}"`) || content.includes(`from '${library}'`)
-      if (!imported) {
-        continue
+    for (const library of banned) {
+      if (content.includes(`from "${library}"`) || content.includes(`from '${library}'`)) {
+        errors.push(`${file} may not import ${library}`)
       }
-      if (library === "zod" && file === "src/server.ts") {
-        continue
-      }
-      errors.push(
-        `${file} may not import ${library}; zod is allowlisted only at the MCP SDK boundary`,
-      )
     }
-  }
-  if (!files.get("src/server.ts")?.includes('from "zod"')) {
-    errors.push("src/server.ts must declare the MCP input schemas with zod")
   }
   return result(errors)
 }
@@ -111,7 +135,9 @@ export function checkUnsafePatterns(files: Files): GuardResult {
     [/!\)/, "non-null assertion"],
     [/catch\s*\{\s*\}/, "empty catch"],
   ]
-  for (const [file, content] of entries(files, (file) => /^(src|scripts|test)\//.test(file))) {
+  for (const [file, content] of entries(files, (file) =>
+    /^(src|scripts|test|extension)\//.test(file),
+  )) {
     if (file === "scripts/guards.ts" || file === "test/guards.test.ts") {
       continue
     }
@@ -159,9 +185,6 @@ export function checkComments(files: Files): GuardResult {
   if (!files.get("src/bridge.ts")?.includes("timingSafeEqual")) {
     errors.push("src/bridge.ts must compare secrets with timingSafeEqual")
   }
-  if (!files.get("src/server.ts")?.includes("console.error(")) {
-    errors.push("src/server.ts must log runtime messages to stderr")
-  }
   return result(errors)
 }
 
@@ -202,87 +225,28 @@ export function checkCeilings(files: Files, dependencies: readonly string[]): Gu
       }
     }
   }
+  const bunfig = files.get("bunfig.toml")
+  if (bunfig !== undefined && !/minimumReleaseAge\s*=\s*604800/.test(bunfig)) {
+    errors.push("bunfig.toml must set minimumReleaseAge = 604800 (GEN-EP-026)")
+  }
   if (!files.get("src/storage.ts")?.includes("0o600")) {
     errors.push("src/storage.ts must write state with mode 0o600")
   }
   return result(errors)
 }
 
-export function checkToolSurface(files: Files): GuardResult {
+export function checkCliSurface(files: Files): GuardResult {
   const errors: string[] = []
-  const server = files.get("src/server.ts")
-  if (!server) {
-    return result(["src/server.ts is missing"])
-  }
-  const names = [...server.matchAll(/registerTool\(\s*"([^"]+)"/g)].map((match) => match[1] ?? "")
-  if (names.length < 10) {
-    errors.push(`expected at least 10 MCP tools, found ${names.length}`)
-  }
-  if (new Set(names).size !== names.length) {
-    errors.push("MCP tool names must be unique")
-  }
-  for (const required of [
-    "browser_status",
-    "browser_pair",
-    "browser_snapshot",
-    "browser_screenshot",
-  ]) {
-    if (!names.includes(required)) {
-      errors.push(`missing MCP tool ${required}`)
-    }
-  }
-  return result(errors)
-}
-
-export const TOOL_COMMANDS: Readonly<Record<string, string>> = {
-  browser_status: "status",
-  browser_pair: "pair",
-  browser_tabs: "tabs",
-  browser_open: "open",
-  browser_close: "close",
-  browser_group: "group",
-  browser_snapshot: "snapshot",
-  browser_pointer: "pointer",
-  browser_scroll: "scroll",
-  browser_key: "key",
-  browser_dialog: "dialog",
-  browser_console: "console",
-  browser_network: "network",
-  browser_upload: "upload",
-  browser_batch: "batch",
-  browser_fill: "fill",
-  browser_text: "text",
-  browser_copy: "copy",
-  browser_navigate: "navigate",
-  browser_screenshot: "screenshot",
-}
-
-export function checkSurfaceParity(files: Files): GuardResult {
-  const errors: string[] = []
-  const server = files.get("src/server.ts")
   const cli = files.get("src/cli.ts")
-  if (server === undefined || cli === undefined) {
-    return result(["src/server.ts and src/cli.ts are required for surface parity"])
+  if (cli === undefined) {
+    return result(["src/cli.ts is missing"])
   }
-
-  const tools = [...server.matchAll(/registerTool\(\s*"([^"]+)"/g)].map((match) => match[1] ?? "")
   const commands = new Set([...cli.matchAll(/case "([^"]+)":/g)].map((match) => match[1] ?? ""))
-
-  for (const tool of tools) {
-    const command = TOOL_COMMANDS[tool]
-    if (command === undefined) {
-      errors.push(`MCP tool ${tool} has no CLI command mapping`)
-    } else if (!commands.has(command)) {
-      errors.push(`MCP tool ${tool} needs a CLI "case "${command}":"`)
+  for (const command of REQUIRED_CLI_COMMANDS) {
+    if (!commands.has(command)) {
+      errors.push(`CLI command "${command}" is missing from src/cli.ts`)
     }
   }
-
-  for (const [tool, command] of Object.entries(TOOL_COMMANDS)) {
-    if (!tools.includes(tool)) {
-      errors.push(`CLI command "${command}" maps to missing MCP tool ${tool}`)
-    }
-  }
-
   return result(errors)
 }
 
@@ -382,7 +346,7 @@ async function walk(root: string, prefix = ""): Promise<Files> {
       for (const [file, content] of await walk(root, relative)) {
         files.set(file, content)
       }
-    } else if (/\.(ts|js|mjs|json)$/.test(entry.name)) {
+    } else if (/\.(ts|js|mjs|json|toml)$/.test(entry.name)) {
       files.set(relative.replaceAll("\\", "/"), await readFile(path.join(root, relative), "utf8"))
     } else if (/^extension\/icons\/.*\.png$/.test(relative.replaceAll("\\", "/"))) {
       files.set(relative.replaceAll("\\", "/"), "")
@@ -401,12 +365,11 @@ const main = async () => {
   const checks = [
     ["loopback", checkLoopback(files)],
     ["stdout", checkStdout(files)],
-    ["zod boundary", checkZodBoundary(files)],
+    ["dependencies boundary", checkDependenciesBoundary(files)],
     ["unsafe patterns", checkUnsafePatterns(files)],
     ["comments", checkComments(files)],
     ["ceilings", checkCeilings(files, dependencies)],
-    ["tool surface", checkToolSurface(files)],
-    ["surface parity", checkSurfaceParity(files)],
+    ["cli surface", checkCliSurface(files)],
     ["brand", checkBrand(files)],
     ["version", checkVersion(files)],
   ] as const

@@ -47,11 +47,31 @@ async function refresh() {
   }
 }
 
-el("connect").addEventListener("click", async () => {
-  el("connect").disabled = true
-  el("status").textContent = "Opening the approval page…"
-  setVisualState("pairing", "Pairing")
-  try {
+function bindAction(id, handler, delayMs = 400) {
+  const button = el(id)
+  if (!button) {
+    return
+  }
+  button.addEventListener("click", async () => {
+    button.disabled = true
+    try {
+      await handler()
+    } catch (error) {
+      el("status").textContent =
+        `Action failed: ${error instanceof Error ? error.message : String(error)}`
+      setVisualState("error", "Error")
+    } finally {
+      button.disabled = false
+      setTimeout(refresh, delayMs)
+    }
+  })
+}
+
+bindAction(
+  "connect",
+  async () => {
+    el("status").textContent = "Opening the approval page..."
+    setVisualState("pairing", "Pairing")
     const response = await chrome.runtime.sendMessage({ type: "pair-request" })
     if (response && response.ok === false) {
       el("status").textContent = `Pairing failed: ${response.error}`
@@ -59,47 +79,43 @@ el("connect").addEventListener("click", async () => {
     } else {
       el("status").textContent = "Approve Tabsmith in the tab that opened."
     }
-  } finally {
-    el("connect").disabled = false
-    setTimeout(refresh, 600)
+  },
+  600,
+)
+
+bindAction("pair", async () => {
+  const response = await chrome.runtime.sendMessage({ type: "pair", code: el("code").value })
+  if (response && response.ok === false) {
+    el("status").textContent = `Pairing failed: ${response.error}`
+    setVisualState("error", "Error")
   }
 })
 
-el("pair").addEventListener("click", async () => {
-  el("pair").disabled = true
-  try {
-    const response = await chrome.runtime.sendMessage({ type: "pair", code: el("code").value })
-    if (response && response.ok === false) {
-      el("status").textContent = `Pairing failed: ${response.error}`
-      setVisualState("error", "Error")
-    }
-  } finally {
-    el("pair").disabled = false
-    setTimeout(refresh, 400)
-  }
-})
-
-el("reconnect").addEventListener("click", async () => {
+bindAction("reconnect", async () => {
   await chrome.runtime.sendMessage({ type: "reconnect" })
-  setTimeout(refresh, 400)
 })
 
-el("disconnect").addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "disconnect" })
-  setTimeout(refresh, 300)
-})
+bindAction(
+  "disconnect",
+  async () => {
+    await chrome.runtime.sendMessage({ type: "disconnect" })
+  },
+  300,
+)
 
-el("close-tabs").addEventListener("click", async () => {
-  const response = await chrome.runtime.sendMessage({ type: "close-agent-tabs" })
-  if (response && typeof response.closed === "number") {
-    el("status").textContent = `Closed ${response.closed} agent tab(s).`
-  }
-  setTimeout(refresh, 800)
-})
+bindAction(
+  "close-tabs",
+  async () => {
+    const response = await chrome.runtime.sendMessage({ type: "close-agent-tabs" })
+    if (response && typeof response.closed === "number") {
+      el("status").textContent = `Closed ${response.closed} agent tab(s).`
+    }
+  },
+  800,
+)
 
-el("forget").addEventListener("click", async () => {
+bindAction("forget", async () => {
   await chrome.runtime.sendMessage({ type: "forget" })
-  setTimeout(refresh, 400)
 })
 
 refresh()

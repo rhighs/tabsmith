@@ -14,8 +14,11 @@ import {
 } from "./tools.ts"
 
 export type DialogActionInput = "accept" | "dismiss"
+
 export type DialogPolicyInput = "accept" | "dismiss" | "none"
+
 export type ConsoleLevelInput = "all" | "error" | "warn" | "info" | "log" | "debug"
+
 export type ScrollDirectionInput = "up" | "down" | "left" | "right" | "top" | "bottom"
 
 type ConsoleEntry = {
@@ -60,6 +63,13 @@ type NetworkPayload = {
 type MultiTabEntry<T> =
   | ({ readonly tabId: number; readonly ok: true } & T)
   | { readonly tabId: number; readonly ok: false; readonly error?: string }
+
+const MAX_CONSOLE_LINE_CHARS = 300
+
+const MAX_NETWORK_URL_CHARS = 180
+
+const clip = (value: string, max: number): string =>
+  value.length > max ? `${value.slice(0, max)}...` : value
 
 const sessionField = (state: ToolState) =>
   state.sessionId === undefined ? {} : { sessionId: state.sessionId }
@@ -157,8 +167,10 @@ const formatConsolePayload = (payload: ConsolePayload): string => {
     : `${entries.length} console entry(s) on tab [${payload.tabId ?? "?"}]:`
   const lines = entries.map((entry) => {
     const level = String(entry.level ?? "log").toUpperCase()
-    const loc = entry.url ? ` (${entry.url}${entry.line ? `:${entry.line}` : ""})` : ""
-    return `[${level}] ${entry.text ?? ""}${loc}`
+    const loc = entry.url
+      ? ` (${clip(entry.url, MAX_NETWORK_URL_CHARS)}${entry.line ? `:${entry.line}` : ""})`
+      : ""
+    return `[${level}] ${clip(entry.text ?? "", MAX_CONSOLE_LINE_CHARS)}${loc}`
   })
   return [header, ...lines].join("\n")
 }
@@ -180,8 +192,9 @@ const formatNetworkPayload = (payload: NetworkPayload): string => {
           : "PENDING"
     const ms = typeof entry.durationMs === "number" ? ` ${entry.durationMs}ms` : ""
     const kind = entry.type ? ` [${entry.type}]` : ""
+    const reqId = entry.requestId ? ` id=${entry.requestId}` : ""
     const mark = entry.failed ? "!" : " "
-    return `${mark} ${status} ${entry.method ?? "GET"} ${entry.url ?? ""}${kind}${ms}`
+    return `${mark} ${status} ${entry.method ?? "GET"} ${clip(entry.url ?? "", MAX_NETWORK_URL_CHARS)}${kind}${ms}${reqId}`
   })
   return [header, ...lines].join("\n")
 }
@@ -302,12 +315,60 @@ export const networkLogs = async (
   }
 }
 
+export const networkBody = async (
+  state: ToolState,
+  input: {
+    readonly tabId?: number | undefined
+    readonly requestId: string
+    readonly reveal?: boolean | undefined
+  },
+): Promise<ToolResult> => {
+  try {
+    const raw = await state.channel.request<{
+      tabId?: number
+      requestId?: string
+      url?: string
+      status?: number
+      mimeType?: string
+      base64Encoded?: boolean
+      body?: string
+      truncated?: boolean
+    }>("page.networkBody", {
+      ...sessionField(state),
+      ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
+      requestId: input.requestId,
+    })
+    const reveal = input.reveal === true
+    const url = raw.url && !reveal ? redactSecrets(raw.url) : raw.url
+    const body = raw.body && !reveal ? redactSecrets(raw.body) : (raw.body ?? "")
+    const header = [
+      `Response body for ${raw.requestId ?? input.requestId}`,
+      raw.status ? `(${raw.status})` : "",
+      url ?? "",
+      raw.truncated ? "[truncated]" : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+    return {
+      content: [{ type: "text", text: `${header}\n\n${body}` }],
+      metadata: { ...raw, ...(url ? { url } : {}), body },
+    }
+  } catch (error) {
+    const message = describe(error)
+    return {
+      content: [{ type: "text", text: `Cannot read network body: ${message}` }],
+      metadata: { error: message },
+    }
+  }
+}
+
 export const scroll = async (
   state: ToolState,
   input: {
     readonly tabId?: number | undefined
     readonly direction?: ScrollDirectionInput | undefined
     readonly amount?: number | undefined
+    readonly wheel?: boolean | undefined
     readonly ref?: string | undefined
     readonly selector?: string | undefined
     readonly intoView?: boolean | undefined

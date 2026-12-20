@@ -3,7 +3,7 @@
   "name": "tabsmith",
   "version": "0.4.2",
   "type": "module",
-  "description": "General-purpose MCP server + Chrome extension that lets any agent drive your real, logged-in browser.",
+  "description": "Fast, parallel CLI and Chrome extension that lets agents drive your real, signed-in browser.",
   "license": "MIT",
   "packageManager": "bun@1.4.4",
   "engines": {
@@ -13,10 +13,10 @@
     "tabsmith": "./src/cli.ts"
   },
   "exports": {
-    ".": "./src/server.ts"
+    ".": "./src/tools.ts"
   },
   "scripts": {
-    "start": "bun run src/cli.ts mcp",
+    "start": "bun run src/cli.ts daemon",
     "pair": "bun run src/cli.ts pair",
     "status": "bun run src/cli.ts status",
     "build": "bun build --compile src/cli.ts --outfile dist/tabsmith",
@@ -34,9 +34,7 @@
     "publish": "bun run scripts/publish.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "effect": "^4.1.1",
-    "zod": "^4.6.7"
+    "effect": "^4.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.4",

@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
 import type { PromiseBrowserChannel } from "../src/channel.ts"
-import { defaultCursor } from "../src/config.ts"
 import * as browser from "../src/tools.ts"
 
 type RecordedCall = {
@@ -32,39 +31,32 @@ const makeChannel = (reply: (method: string, params: unknown) => unknown) => {
   return { channel, calls }
 }
 
-afterEach(() => {
-  delete process.env.TABSMITH_CURSOR
-})
-
-describe("tools waitFor and cursor defaults", () => {
-  test("defaultCursor reads TABSMITH_CURSOR", () => {
-    expect(defaultCursor()).toBe(true)
-    process.env.TABSMITH_CURSOR = "0"
-    expect(defaultCursor()).toBe(false)
-    process.env.TABSMITH_CURSOR = "false"
-    expect(defaultCursor()).toBe(false)
-    process.env.TABSMITH_CURSOR = "1"
-    expect(defaultCursor()).toBe(true)
-  })
-
+describe("tools waitFor and browser actions", () => {
   test("requestTimeoutFor expands timeout when waitFor is present", () => {
     expect(browser.requestTimeoutFor(undefined)).toBeUndefined()
     expect(browser.requestTimeoutFor("#ready")).toBe(20_000)
     expect(browser.requestTimeoutFor({ selector: "#ready", timeoutMs: 25_000 })).toBe(35_000)
   })
 
-  test("pointer forwards cursor setting and waitFor", async () => {
-    process.env.TABSMITH_CURSOR = "false"
+  test("pointer forwards waitFor, button, modifiers, and keystrokes", async () => {
     const { channel, calls } = makeChannel(() => ({
       tabId: 1,
       x: 10,
       y: 20,
       clicked: true,
+      button: "right",
       target: "Save",
     }))
     await browser.pointer(
       { channel },
-      { tabId: 1, ref: "e1", click: true, waitFor: { selector: "#saved", timeoutMs: 12_000 } },
+      {
+        tabId: 1,
+        ref: "e1",
+        click: true,
+        button: "right",
+        modifiers: "Shift",
+        waitFor: { selector: "#saved", state: "visible", timeoutMs: 12_000 },
+      },
     )
     expect(calls).toHaveLength(1)
     expect(calls[0]?.method).toBe("page.pointer")
@@ -72,8 +64,9 @@ describe("tools waitFor and cursor defaults", () => {
       tabId: 1,
       ref: "e1",
       click: true,
-      cursor: false,
-      waitFor: { selector: "#saved", timeoutMs: 12_000 },
+      button: "right",
+      modifiers: "Shift",
+      waitFor: { selector: "#saved", state: "visible", timeoutMs: 12_000 },
     })
     expect(calls[0]?.timeoutMs).toBe(22_000)
   })
@@ -190,6 +183,7 @@ describe("tools waitFor and cursor defaults", () => {
       scope: "#panel",
       filter: "app",
       limit: 2,
+      boxes: true,
     })
     expect(calls[0]?.params).toMatchObject({ tabId: 2, scope: "#panel", filter: "app", limit: 2 })
     const textPart = result.content[0]
@@ -208,10 +202,10 @@ describe("tools waitFor and cursor defaults", () => {
       completed: 1,
       total: 3,
       failedIndex: 1,
-      error: "target not found — take a fresh snapshot",
+      error: "target not found; take a fresh snapshot",
       steps: [
         { index: 0, kind: "click", ok: true, target: "Add Event" },
-        { index: 1, kind: "click", ok: false, error: "target not found — take a fresh snapshot" },
+        { index: 1, kind: "click", ok: false, error: "target not found; take a fresh snapshot" },
       ],
       observation: {
         kind: "snapshot",
@@ -451,7 +445,7 @@ describe("tools waitFor and cursor defaults", () => {
     expect(calls[0]?.params).toMatchObject({ tabId: 7, level: "error", clear: true })
     const conText = con.content[0]?.type === "text" ? con.content[0].text : ""
     expect(conText).toContain("[ERROR]")
-    expect(conText).toContain("GOCSPX-…[redacted]")
+    expect(conText).toContain("GOCSPX-...[redacted]")
     expect(conText).not.toContain(fakeSecret)
 
     const net = await browser.networkLogs(
@@ -499,6 +493,50 @@ describe("tools waitFor and cursor defaults", () => {
     )
   })
 
+  test("snapshot diff, ax tree, eval, viewport, and networkBody format cleanly", async () => {
+    const { channel } = makeChannel((method) => {
+      if (method === "page.snapshot") {
+        return {
+          title: "App",
+          url: "https://app.test/",
+          diff: true,
+          previousCount: 2,
+          currentCount: 3,
+          added: [{ ref: "e3", tag: "button", text: "Confirm" }],
+          removed: [],
+          changed: [],
+        }
+      }
+      if (method === "page.eval") {
+        return { tabId: 3, type: "object", value: '{"ok":true}' }
+      }
+      if (method === "page.viewport") {
+        return { tabId: 3, width: 390, height: 844, dpr: 3 }
+      }
+      return {
+        tabId: 3,
+        requestId: "req-1",
+        status: 422,
+        url: "https://api.test/submit",
+        body: '{"error":"invalid"}',
+      }
+    })
+
+    const diffRes = await browser.snapshot({ channel }, 3, { diff: true })
+    expect(diffRes.content[0]?.type === "text" && diffRes.content[0].text).toContain(
+      '+ [e3] button "Confirm"',
+    )
+
+    const evalRes = await browser.evalCode({ channel }, { tabId: 3, expression: "({ ok: true })" })
+    expect(evalRes.content[0]?.type === "text" && evalRes.content[0].text).toBe('{"ok":true}')
+
+    const vpRes = await browser.viewport({ channel }, { tabId: 3, width: 390, height: 844, dpr: 3 })
+    expect(vpRes.content[0]?.type === "text" && vpRes.content[0].text).toContain("390x844 @3x")
+
+    const bodyRes = await browser.networkBody({ channel }, { tabId: 3, requestId: "req-1" })
+    expect(bodyRes.content[0]?.type === "text" && bodyRes.content[0].text).toContain("invalid")
+  })
+
   test("injected extension scripts parse cleanly after Biome formatting", async () => {
     const dir = path.resolve("extension/injected")
     for (const name of ["snapshot", "resolve"]) {
@@ -506,7 +544,5 @@ describe("tools waitFor and cursor defaults", () => {
       const stripped = raw.replace(/^\s*;+/, "")
       expect(() => new Function(`return (${stripped})({})`)).not.toThrow()
     }
-    const cursorRaw = await readFile(path.join(dir, "cursor.js"), "utf8")
-    expect(() => new Function(cursorRaw.replace(/^\s*;+/, ""))).not.toThrow()
   })
 })

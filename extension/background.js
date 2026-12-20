@@ -6,6 +6,7 @@ import {
   uploadAction,
 } from "./actions.js"
 import { runBatch, runFill } from "./batch.js"
+import { createBridgeClient } from "./bridge-ws.js"
 import {
   attached,
   cdp,
@@ -15,6 +16,8 @@ import {
   ensureAttached,
   getIdleDetachMs,
   setIdleDetachMs,
+  setViewport,
+  sweepIdleAttachments,
 } from "./cdp.js"
 import { scrollAction } from "./controls.js"
 import {
@@ -25,7 +28,13 @@ import {
   runDialogAction,
   withDialogPolicy,
 } from "./dialogs.js"
-import { captureScreenshot, captureSnapshot, captureText, observeTab } from "./observe.js"
+import {
+  captureScreenshot,
+  captureSnapshot,
+  captureText,
+  evalAction,
+  observeTab,
+} from "./observe.js"
 import {
   isSameDocumentNavigation,
   settlePage,
@@ -34,274 +43,20 @@ import {
   waitForNextComplete,
 } from "./settle.js"
 import {
+  activateTab,
   closeAllAgentTabs,
   closeSessionTabs,
   closeTabs,
   ensureGroup,
   getOwnershipSets,
+  normalizeUrl,
   openTabs,
   resolveTab,
   withTabLock,
 } from "./tabs.js"
-import { readConsole, readNetwork } from "./telemetry.js"
+import { readConsole, readNetwork, readNetworkBody } from "./telemetry.js"
 
-const DEFAULT_PORT = 47389
 const RECONNECT_ALARM = "tabsmith-browser-reconnect"
-
-let socket = null
-let pendingPairCode = null
-let reconnectDelay = 150
-let reconnectTimer = null
-let connecting = false
-let paused = false
-let status = {
-  phase: "idle",
-  paired: false,
-  connected: false,
-  error: null,
-  bridgePort: DEFAULT_PORT,
-}
-
-async function settings() {
-  const stored = await chrome.storage.local.get(["port", "token", "paused"])
-  const port =
-    typeof stored.port === "number" && stored.port > 0 && stored.port < 65536
-      ? stored.port
-      : DEFAULT_PORT
-  const token = typeof stored.token === "string" && stored.token.length > 0 ? stored.token : null
-  return { port, token, paused: stored.paused === true }
-}
-
-function setPaused(next) {
-  paused = next
-  void chrome.storage.local.set({ paused: next })
-}
-
-function publish(patch) {
-  status = { ...status, ...patch }
-}
-
-function send(payload) {
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(payload))
-    return true
-  }
-  return false
-}
-
-function hello() {
-  const manifest = chrome.runtime.getManifest()
-  send({
-    t: "hello",
-    version: manifest.version,
-    versionName: manifest.version_name ?? manifest.version,
-    browser: navigator.userAgent,
-    capabilities: ["page.text", "page.navigate", "page.pointer.selector", "page.screenshot"],
-  })
-}
-
-function clearReconnectTimer() {
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = null
-  }
-}
-
-function closeCurrentSocket() {
-  clearReconnectTimer()
-  try {
-    socket?.close()
-  } catch {
-    socket = null
-  }
-  socket = null
-}
-
-async function connect() {
-  if (paused) {
-    return
-  }
-  if (connecting) {
-    return
-  }
-  if (
-    socket &&
-    (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
-  ) {
-    return
-  }
-  connecting = true
-  try {
-    await openSocket()
-  } finally {
-    connecting = false
-  }
-}
-
-async function openSocket() {
-  const { port, token, paused: storedPaused } = await settings()
-  if (paused || storedPaused) {
-    paused = true
-    publish({ bridgePort: port, paired: Boolean(token), connected: false })
-    return
-  }
-  publish({ bridgePort: port, phase: "connecting", error: null, paired: Boolean(token) })
-
-  let ws
-  try {
-    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`)
-  } catch (error) {
-    publish({ phase: "error", connected: false, error: String(error) })
-    return
-  }
-  socket = ws
-
-  let opened = false
-  ws.onopen = () => {
-    opened = true
-    clearReconnectTimer()
-    reconnectDelay = 150
-    publish({ connected: true, phase: token ? "connected" : "unpaired", error: null })
-    if (pendingPairCode) {
-      const code = pendingPairCode
-      pendingPairCode = null
-      send({ t: "pair", code })
-      return
-    }
-    if (token) {
-      send({ t: "auth", token })
-    }
-  }
-
-  ws.onmessage = async (event) => {
-    let message
-    try {
-      message = JSON.parse(event.data)
-    } catch {
-      return
-    }
-    switch (message.t) {
-      case "ping":
-        send({ t: "pong" })
-        return
-      case "pong":
-        return
-      case "auth-ok":
-        publish({ paired: true, phase: "connected", error: null })
-        hello()
-        return
-      case "pair-ok":
-        paused = false
-        await chrome.storage.local.set({ token: message.token, paused: false })
-        publish({ paired: true, phase: "connected", error: null })
-        hello()
-        return
-      case "pair-url":
-        publish({ phase: "pairing", error: null })
-        await chrome.tabs.create({ url: message.url })
-        return
-      case "pair-denied":
-        publish({ phase: "unpaired", paired: false, error: "pairing denied" })
-        return
-      case "auth-fail":
-        setPaused(true)
-        clearReconnectTimer()
-        publish({
-          phase: "error",
-          connected: false,
-          paired: false,
-          error: message.reason ?? "authentication failed",
-        })
-        return
-      case "req": {
-        try {
-          const result = await handleRequest(message.method, message.params)
-          send({ t: "res", id: message.id, ok: true, result })
-        } catch (error) {
-          send({
-            t: "res",
-            id: message.id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-        return
-      }
-      default:
-        return
-    }
-  }
-
-  ws.onclose = (event) => {
-    if (socket !== ws) {
-      return
-    }
-    socket = null
-    if (paused) {
-      publish({ connected: false, phase: "disconnected" })
-      return
-    }
-    if (event.code === 1001 && event.reason === "replaced by a new connection") {
-      setPaused(true)
-      clearReconnectTimer()
-      publish({
-        connected: false,
-        phase: "replaced",
-        error: "replaced by another browser profile — click Reconnect to take over",
-      })
-      return
-    }
-    publish({ connected: false, phase: status.paired ? "reconnecting" : "unpaired" })
-    scheduleReconnect(opened ? 50 : undefined)
-  }
-
-  ws.onerror = () => {
-    if (socket !== ws) {
-      return
-    }
-    publish({ error: "bridge unreachable — is tabsmith running?" })
-  }
-}
-
-function scheduleReconnect(overrideMs) {
-  clearReconnectTimer()
-  const wait = typeof overrideMs === "number" ? overrideMs : reconnectDelay
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null
-    void connect()
-  }, wait)
-  reconnectDelay = Math.min(reconnectDelay * 2, 30_000)
-}
-
-async function pair(code) {
-  const trimmed = String(code ?? "").trim()
-  if (!trimmed) {
-    throw new Error("pairing code is required")
-  }
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    send({ t: "pair", code: trimmed })
-    return
-  }
-  pendingPairCode = trimmed
-  await connect()
-}
-
-async function waitForOpen(timeoutMs = 5_000) {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      return
-    }
-    await delay(100)
-  }
-  throw new Error("bridge did not open")
-}
-
-async function requestApproval() {
-  await connect()
-  await waitForOpen()
-  send({ t: "pair-request" })
-}
 
 async function navigateTab(tab, params) {
   const navAction =
@@ -315,7 +70,7 @@ async function navigateTab(tab, params) {
   if (navAction && navAction !== "back" && navAction !== "forward" && navAction !== "reload") {
     throw new Error(`invalid navigate action: ${navAction} (use back, forward, or reload)`)
   }
-  const url = raw ? (/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`) : ""
+  const url = raw ? normalizeUrl(raw) : ""
   return withDialogPolicy(tab.id, params?.dialog, params?.dialogPrompt, async () => {
     await ensureAttached(tab.id).catch(() => false)
     assertNoPendingDialog(tab.id)
@@ -332,8 +87,7 @@ async function navigateTab(tab, params) {
       await chrome.tabs.reload(tab.id)
     } else {
       const sameDoc = isSameDocumentNavigation(tab.url ?? "", url)
-      waitComplete =
-        sameDoc || (tab.url === url && url === "about:blank") ? null : waitForNextComplete(tab.id)
+      waitComplete = sameDoc || tab.url === url ? null : waitForNextComplete(tab.id)
       await chrome.tabs.update(tab.id, { url })
     }
     const loadedOutcome = waitComplete
@@ -410,7 +164,14 @@ async function screenshotOne(tabId, params) {
   if (params?.waitFor) {
     await waitForCondition(tabId, params.waitFor)
   }
-  return captureScreenshot(tabId, { annotate: params?.annotate === true })
+  return captureScreenshot(tabId, {
+    annotate: params?.annotate === true,
+    fullPage: params?.fullPage === true,
+    format: params?.format,
+    quality: params?.quality,
+    ref: params?.ref,
+    selector: params?.selector,
+  })
 }
 
 async function consoleOne(tabId, params) {
@@ -448,7 +209,7 @@ async function withResolvedTab(params, fn) {
   return withTabLock(tab.id, () => fn(tab))
 }
 
-async function handleRequest(method, params) {
+const bridge = createBridgeClient(async (method, params) => {
   switch (method) {
     case "status":
       if (typeof params?.idleDetachMs === "number") {
@@ -459,7 +220,7 @@ async function handleRequest(method, params) {
         versionName:
           chrome.runtime.getManifest().version_name ?? chrome.runtime.getManifest().version,
         browser: navigator.userAgent,
-        port: status.bridgePort,
+        port: bridge.getStatus().bridgePort,
         attached: [...attached],
         idleDetachMs: getIdleDetachMs(),
       }
@@ -484,6 +245,8 @@ async function handleRequest(method, params) {
       return openTabs(params)
     case "tabs.close":
       return closeTabs(params)
+    case "tabs.activate":
+      return withResolvedTab(params, (tab) => activateTab(tab))
     case "session.close":
       return closeSessionTabs(params?.sessionId)
     case "tabs.group": {
@@ -513,6 +276,15 @@ async function handleRequest(method, params) {
         return runAcrossTabs(params.tabIds, (tabId) => textOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => textOne(tab.id, params))
+    case "page.eval":
+      return withResolvedTab(params, async (tab) => {
+        await waitForLoad(tab.id)
+        await ensureAttached(tab.id)
+        assertNoPendingDialog(tab.id)
+        return evalAction(tab.id, params)
+      })
+    case "page.viewport":
+      return withResolvedTab(params, (tab) => setViewport(tab.id, params))
     case "page.navigate":
       return withResolvedTab(params, (tab) => navigateTab(tab, params))
     case "page.copy":
@@ -538,6 +310,11 @@ async function handleRequest(method, params) {
         return runAcrossTabs(params.tabIds, (tabId) => networkOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => networkOne(tab.id, params))
+    case "page.networkBody":
+      return withResolvedTab(params, async (tab) => {
+        await ensureAttached(tab.id)
+        return readNetworkBody(tab.id, params?.requestId)
+      })
     case "page.screenshot":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
         return runAcrossTabs(params.tabIds, (tabId) => screenshotOne(tabId, params))
@@ -549,16 +326,23 @@ async function handleRequest(method, params) {
     default:
       throw new Error(`unknown method: ${method}`)
   }
-}
+})
 
 chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 })
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) {
-    void connect()
+    void bridge.connect()
+    void sweepIdleAttachments()
   }
 })
-chrome.runtime.onStartup.addListener(() => void connect())
-chrome.runtime.onInstalled.addListener(() => void connect())
+chrome.runtime.onStartup.addListener(() => void bridge.connect())
+chrome.runtime.onInstalled.addListener(() => void bridge.connect())
+
+const replyError = (sendResponse) => (error) =>
+  sendResponse({
+    ok: false,
+    error: error instanceof Error ? error.message : String(error),
+  })
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") {
@@ -566,63 +350,68 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   switch (message.type) {
     case "status":
-      if (!socket) {
-        void connect()
+      if (!bridge.hasSocket()) {
+        void bridge.connect()
       }
-      sendResponse(status)
+      sendResponse(bridge.getStatus())
       return false
     case "pair":
-      setPaused(false)
-      pair(message.code)
-        .then(() => sendResponse({ ok: true, status }))
-        .catch((error) =>
-          sendResponse({
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        )
+      bridge
+        .pair(message.code)
+        .then(() => sendResponse({ ok: true, status: bridge.getStatus() }))
+        .catch(replyError(sendResponse))
       return true
     case "pair-request":
-      setPaused(false)
-      requestApproval()
-        .then(() => sendResponse({ ok: true, status }))
-        .catch((error) =>
-          sendResponse({
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        )
+      bridge
+        .requestApproval()
+        .then(() => sendResponse({ ok: true, status: bridge.getStatus() }))
+        .catch(replyError(sendResponse))
       return true
     case "reconnect":
-      setPaused(false)
-      closeCurrentSocket()
-      void connect()
-      sendResponse({ ok: true })
-      return false
+      bridge
+        .setPaused(false)
+        .then(() => {
+          bridge.closeCurrentSocket()
+          void bridge.connect()
+          sendResponse({ ok: true })
+        })
+        .catch(replyError(sendResponse))
+      return true
     case "disconnect":
-      setPaused(true)
-      closeCurrentSocket()
-      detachAllTabs().then((detached) => {
-        publish({ connected: false, phase: "disconnected", error: null })
-        sendResponse({ ok: true, detached })
-      })
+      bridge
+        .setPaused(true)
+        .then(() => {
+          bridge.closeCurrentSocket()
+          return detachAllTabs()
+        })
+        .then((detached) => {
+          bridge.publish({ connected: false, phase: "disconnected", error: null })
+          sendResponse({ ok: true, detached })
+        })
+        .catch(replyError(sendResponse))
       return true
     case "close-agent-tabs":
-      closeAllAgentTabs().then((closed) => {
-        sendResponse({ ok: true, closed: closed.length })
-      })
+      closeAllAgentTabs()
+        .then((closed) => sendResponse({ ok: true, closed: closed.length }))
+        .catch(replyError(sendResponse))
       return true
     case "forget":
-      setPaused(true)
-      closeCurrentSocket()
-      Promise.all([detachAllTabs(), chrome.storage.local.remove("token")]).then(() => {
-        publish({ paired: false, connected: false, phase: "unpaired" })
-        sendResponse({ ok: true })
-      })
+      bridge
+        .setPaused(true)
+        .then(() => {
+          bridge.closeCurrentSocket()
+          return Promise.all([detachAllTabs(), chrome.storage.local.remove("token")])
+        })
+        .then(() => {
+          bridge.publish({ paired: false, connected: false, phase: "unpaired" })
+          sendResponse({ ok: true })
+        })
+        .catch(replyError(sendResponse))
       return true
     default:
       return false
   }
 })
 
-void connect()
+void bridge.connect()
+void sweepIdleAttachments()

@@ -89,8 +89,8 @@ export async function handlePairApproval<TSocket>(
   }
 
   if (decision === "deny") {
-    context.send(entry.socket, { t: "pair-denied" })
     context.approvals.delete(id)
+    context.send(entry.socket, { t: "pair-denied" })
     return new Response(
       approvalHtml(
         "Request denied",
@@ -104,8 +104,8 @@ export async function handlePairApproval<TSocket>(
     return new Response("bad request", { status: 400 })
   }
 
-  await context.issueToken(entry.socket)
   context.approvals.delete(id)
+  await context.issueToken(entry.socket)
   return new Response(
     approvalHtml(
       "Connected",

@@ -37,12 +37,56 @@ const NAMED_KEYS = {
   " ": { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
 }
 
+const PUNCTUATION_KEYS = {
+  "-": { code: "Minus", vk: 189 },
+  _: { code: "Minus", vk: 189 },
+  "=": { code: "Equal", vk: 187 },
+  "+": { code: "Equal", vk: 187 },
+  "[": { code: "BracketLeft", vk: 219 },
+  "{": { code: "BracketLeft", vk: 219 },
+  "]": { code: "BracketRight", vk: 221 },
+  "}": { code: "BracketRight", vk: 221 },
+  "\\": { code: "Backslash", vk: 220 },
+  "|": { code: "Backslash", vk: 220 },
+  ";": { code: "Semicolon", vk: 186 },
+  ":": { code: "Semicolon", vk: 186 },
+  "'": { code: "Quote", vk: 222 },
+  '"': { code: "Quote", vk: 222 },
+  ",": { code: "Comma", vk: 188 },
+  "<": { code: "Comma", vk: 188 },
+  ".": { code: "Period", vk: 190 },
+  ">": { code: "Period", vk: 190 },
+  "/": { code: "Slash", vk: 191 },
+  "?": { code: "Slash", vk: 191 },
+  "`": { code: "Backquote", vk: 192 },
+  "~": { code: "Backquote", vk: 192 },
+}
+
 const EDITING_COMMANDS = {
   a: "selectAll",
   c: "copy",
   v: "paste",
   x: "cut",
   z: "undo",
+}
+
+export function parseModifierMask(input) {
+  if (!input) {
+    return 0
+  }
+  const tokens = String(input)
+    .split(/[+,]/)
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+  let mask = 0
+  for (const token of tokens) {
+    const bit = MODIFIER_BITS[token]
+    if (!bit) {
+      throw new Error(`unsupported modifier: ${token}`)
+    }
+    mask |= bit
+  }
+  return mask
 }
 
 function resolveKeySpec(rawKey, modifiers) {
@@ -70,16 +114,26 @@ function resolveKeySpec(rawKey, modifiers) {
     const upper = rawKey.toUpperCase()
     const isLetter = upper >= "A" && upper <= "Z"
     const isDigit = rawKey >= "0" && rawKey <= "9"
-    const hasCommandMod = Boolean(modifiers & (1 | 2 | 4))
-    const key = isLetter ? (modifiers & 8 ? upper : lower) : rawKey
-    const code = isLetter ? `Key${upper}` : isDigit ? `Digit${rawKey}` : rawKey
-    const vk = upper.charCodeAt(0)
-    const command = hasCommandMod && isLetter ? EDITING_COMMANDS[lower] : undefined
+    const punct = PUNCTUATION_KEYS[rawKey]
+    const hasPrimaryMod = Boolean(modifiers & (2 | 4))
+    const hasAlt = Boolean(modifiers & 1)
+    const hasShift = Boolean(modifiers & 8)
+    const key = isLetter ? (hasShift ? upper : lower) : rawKey
+    const code = isLetter ? `Key${upper}` : isDigit ? `Digit${rawKey}` : (punct?.code ?? rawKey)
+    const vk = isLetter || isDigit ? upper.charCodeAt(0) : (punct?.vk ?? upper.charCodeAt(0))
+    let command
+    if (hasPrimaryMod && !hasAlt && isLetter) {
+      if (lower === "z" && hasShift) {
+        command = "redo"
+      } else if (!hasShift) {
+        command = EDITING_COMMANDS[lower]
+      }
+    }
     return {
       key,
       code,
       windowsVirtualKeyCode: vk,
-      ...(!hasCommandMod ? { text: key } : {}),
+      ...(!hasPrimaryMod && !hasAlt ? { text: key } : {}),
       ...(command ? { commands: [command] } : {}),
     }
   }
@@ -91,7 +145,14 @@ export function parseKeyChord(input) {
   if (!raw) {
     throw new Error("key is required")
   }
-  const tokens = raw === "+" ? ["+"] : raw.split("+").filter(Boolean)
+  let tokens
+  if (raw === "+") {
+    tokens = ["+"]
+  } else if (raw.endsWith("++")) {
+    tokens = [...raw.slice(0, -2).split("+").filter(Boolean), "+"]
+  } else {
+    tokens = raw.split("+").filter(Boolean)
+  }
   if (tokens.length === 0) {
     throw new Error("key is required")
   }
@@ -136,4 +197,39 @@ export async function dispatchKeyChord(tabId, chord, repeat = 1) {
     }
   }
   return parsed
+}
+
+export async function dispatchTextKeystrokes(tabId, text) {
+  for (const ch of text) {
+    if (ch === "\n") {
+      await dispatchKeyChord(tabId, "Enter", 1)
+      continue
+    }
+    if (ch === "\t") {
+      await dispatchKeyChord(tabId, "Tab", 1)
+      continue
+    }
+    const upper = ch.toUpperCase()
+    const isUpper = ch >= "A" && ch <= "Z"
+    const spec = resolveKeySpec(ch, isUpper ? 8 : 0)
+    await cdp(tabId, "Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: ch,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+      nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
+      modifiers: isUpper ? 8 : 0,
+      text: ch,
+      unmodifiedText: ch,
+    })
+    await cdp(tabId, "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: ch,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+      nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
+      modifiers: isUpper ? 8 : 0,
+    })
+    void upper
+  }
 }

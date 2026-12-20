@@ -1,4 +1,4 @@
-import { delay, ensureAttached, evaluate, injectedScript } from "./cdp.js"
+import { cdp, delay, ensureAttached, evaluate, injectedScript } from "./cdp.js"
 import { assertNoPendingDialog, currentDialogOutcome, hasPendingDialog } from "./dialogs.js"
 import { observeTab } from "./observe.js"
 import { waitForCondition } from "./settle.js"
@@ -38,13 +38,16 @@ export async function trySelectOption(tabId, target, desiredValue) {
           .slice(0, 10)
           .map((opt) => opt.text ? opt.text.trim() + " (" + opt.value + ")" : opt.value)
           .join(", ")
-        return { isSelect: true, error: "option not found: " + JSON.stringify(raw) + " — available: " + preview }
+        return { isSelect: true, error: "option not found: " + JSON.stringify(raw) + "; available: " + preview }
+      }
+      if (match.disabled || (match.parentElement?.tagName === "OPTGROUP" && match.parentElement.disabled)) {
+        return { isSelect: true, error: "option is disabled: " + JSON.stringify(raw) }
       }
       if (typeof el.focus === "function") el.focus()
       el.value = match.value
       match.selected = true
-      el.dispatchEvent(new Event("input", { bubbles: true }))
-      el.dispatchEvent(new Event("change", { bubbles: true }))
+      el.dispatchEvent(new Event("input", { bubbles: true, composed: true }))
+      el.dispatchEvent(new Event("change", { bubbles: true, composed: true }))
       return {
         isSelect: true,
         value: String(el.value ?? ""),
@@ -79,36 +82,68 @@ export async function scrollAction(tab, params, target) {
       : 600
   const finderExpr = target ? await resolveExpr(target) : "null"
 
+  if (params?.wheel === true && direction && direction !== "top" && direction !== "bottom") {
+    const center = await evaluate(
+      tabId,
+      `(() => {
+        const hasTarget = ${target ? "true" : "false"}
+        if (hasTarget) {
+          const found = ${finderExpr}
+          if (!found || !found.el) return { error: "scroll target not found; take a fresh snapshot" }
+          const r = found.el.getBoundingClientRect()
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+        }
+        return { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) }
+      })()`,
+    )
+    if (center?.error) {
+      throw new Error(center.error)
+    }
+    const deltaX = direction === "right" ? amount : direction === "left" ? -amount : 0
+    const deltaY = direction === "down" ? amount : direction === "up" ? -amount : 0
+    await cdp(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: center.x,
+      y: center.y,
+      deltaX,
+      deltaY,
+    })
+    await delay(50)
+  }
+
   const metrics = await evaluate(
     tabId,
     `(() => {
       const direction = ${JSON.stringify(direction)}
       const amount = ${amount}
       const intoView = ${intoView ? "true" : "false"}
+      const wheel = ${params?.wheel === true ? "true" : "false"}
       const hasTarget = ${target ? "true" : "false"}
       let el = null
       let frames = []
       if (hasTarget) {
         const found = ${finderExpr}
-        if (!found || !found.el) return { error: "scroll target not found — take a fresh snapshot" }
+        if (!found || !found.el) return { error: "scroll target not found; take a fresh snapshot" }
         el = found.el
         frames = found.frames || []
       }
       if (intoView && el) {
-        el.scrollIntoView({ block: "center", inline: "center" })
-        for (const frame of frames) frame.scrollIntoView({ block: "center", inline: "center" })
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+        for (const frame of frames) {
+          frame.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+        }
       }
       const isScrollable = (node) =>
         Boolean(node) &&
         (node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1)
-      if (direction) {
+      if (direction && !wheel) {
         if (el && isScrollable(el)) {
-          if (direction === "down") el.scrollBy({ top: amount })
-          else if (direction === "up") el.scrollBy({ top: -amount })
-          else if (direction === "right") el.scrollBy({ left: amount })
-          else if (direction === "left") el.scrollBy({ left: -amount })
-          else if (direction === "top") el.scrollTo({ top: 0 })
-          else if (direction === "bottom") el.scrollTo({ top: el.scrollHeight })
+          if (direction === "down") el.scrollBy({ top: amount, behavior: "instant" })
+          else if (direction === "up") el.scrollBy({ top: -amount, behavior: "instant" })
+          else if (direction === "right") el.scrollBy({ left: amount, behavior: "instant" })
+          else if (direction === "left") el.scrollBy({ left: -amount, behavior: "instant" })
+          else if (direction === "top") el.scrollTo({ top: 0, behavior: "instant" })
+          else if (direction === "bottom") el.scrollTo({ top: el.scrollHeight, behavior: "instant" })
           return {
             container: el.tagName.toLowerCase() + (el.id ? "#" + el.id : ""),
             scrollX: Math.round(el.scrollLeft),
@@ -120,12 +155,12 @@ export async function scrollAction(tab, params, target) {
           }
         }
         const doc = document.scrollingElement || document.documentElement || document.body
-        if (direction === "down") window.scrollBy({ top: amount })
-        else if (direction === "up") window.scrollBy({ top: -amount })
-        else if (direction === "right") window.scrollBy({ left: amount })
-        else if (direction === "left") window.scrollBy({ left: -amount })
-        else if (direction === "top") window.scrollTo({ top: 0 })
-        else if (direction === "bottom") window.scrollTo({ top: doc ? doc.scrollHeight : 999999 })
+        if (direction === "down") window.scrollBy({ top: amount, behavior: "instant" })
+        else if (direction === "up") window.scrollBy({ top: -amount, behavior: "instant" })
+        else if (direction === "right") window.scrollBy({ left: amount, behavior: "instant" })
+        else if (direction === "left") window.scrollBy({ left: -amount, behavior: "instant" })
+        else if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" })
+        else if (direction === "bottom") window.scrollTo({ top: doc ? doc.scrollHeight : 999999, behavior: "instant" })
       }
       const doc = document.scrollingElement || document.documentElement || document.body
       return {

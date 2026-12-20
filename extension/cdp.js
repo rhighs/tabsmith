@@ -3,6 +3,7 @@ import {
   clearTelemetry,
   recordConsoleApi,
   recordException,
+  recordLogEntry,
   recordNetworkFailed,
   recordNetworkFinished,
   recordNetworkRequest,
@@ -11,15 +12,90 @@ import {
 
 export const attached = new Set()
 
+const ATTACHED_AT_KEY = "tabsmithAttachedAt"
 const inflightByTab = new Map()
 const activeOpsByTab = new Map()
 const idleTimersByTab = new Map()
 const pendingDetachByTab = new Map()
+const pendingAttachByTab = new Map()
+const scriptCache = new Map()
 const MAX_REQUEST_AGE_MS = 5_000
 let idleDetachMs = 60_000
 let clipboardTail = Promise.resolve()
 
 export const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function enhanceDebuggerError(tabId, error) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (
+    message.includes("chrome-extension://") ||
+    message.includes("Detached while handling command") ||
+    message.includes("Another debugger is already attached")
+  ) {
+    return new Error(
+      `debugger conflict on tab ${tabId} (${message}); close DevTools or disable autofill extensions such as 1Password on this site`,
+    )
+  }
+  return error instanceof Error ? error : new Error(message)
+}
+
+async function recordAttachedTimestamp(tabId) {
+  if (!chrome.storage?.session) {
+    return
+  }
+  try {
+    const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
+    const map =
+      stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object"
+        ? { ...stored[ATTACHED_AT_KEY] }
+        : {}
+    map[String(tabId)] = Date.now()
+    await chrome.storage.session.set({ [ATTACHED_AT_KEY]: map })
+  } catch {
+    return
+  }
+}
+
+async function removeAttachedTimestamp(tabId) {
+  if (!chrome.storage?.session) {
+    return
+  }
+  try {
+    const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
+    const map =
+      stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object"
+        ? { ...stored[ATTACHED_AT_KEY] }
+        : null
+    if (!map || !(String(tabId) in map)) {
+      return
+    }
+    delete map[String(tabId)]
+    await chrome.storage.session.set({ [ATTACHED_AT_KEY]: map })
+  } catch {
+    return
+  }
+}
+
+async function ownAttachedTabIds() {
+  const ids = new Set(attached)
+  if (typeof chrome.debugger?.getTargets === "function") {
+    try {
+      const targets = await chrome.debugger.getTargets()
+      for (const target of targets) {
+        if (
+          typeof target.tabId === "number" &&
+          target.attached &&
+          target.extensionId === chrome.runtime.id
+        ) {
+          ids.add(target.tabId)
+        }
+      }
+    } catch {
+      return ids
+    }
+  }
+  return ids
+}
 
 export function setIdleDetachMs(ms) {
   if (typeof ms === "number" && Number.isFinite(ms) && ms >= 50) {
@@ -51,25 +127,57 @@ export async function detachTab(tabId, force = false) {
   if (existing) {
     return existing
   }
-  if (!attached.has(tabId)) {
-    return
-  }
+  const tracked = attached.has(tabId)
   attached.delete(tabId)
   inflightByTab.delete(tabId)
-  const task = chrome.debugger
-    .detach({ tabId })
-    .catch(() => undefined)
-    .finally(() => {
-      pendingDetachByTab.delete(tabId)
-    })
+  clearDialogState(tabId, true)
+  const task = (async () => {
+    if (tracked || force) {
+      await chrome.debugger
+        .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: false })
+        .catch(() => false)
+      await chrome.debugger.detach({ tabId }).catch(() => undefined)
+    }
+    await removeAttachedTimestamp(tabId)
+  })().finally(() => {
+    pendingDetachByTab.delete(tabId)
+  })
   pendingDetachByTab.set(tabId, task)
   return task
 }
 
 export async function detachAllTabs() {
-  const ids = [...attached]
+  const ids = [...(await ownAttachedTabIds())]
   await Promise.all(ids.map((id) => detachTab(id, true)))
   return ids.length
+}
+
+export async function sweepIdleAttachments() {
+  const ids = await ownAttachedTabIds()
+  if (ids.size === 0) {
+    return
+  }
+  let timestamps = {}
+  if (chrome.storage?.session) {
+    try {
+      const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
+      if (stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object") {
+        timestamps = stored[ATTACHED_AT_KEY]
+      }
+    } catch {
+      timestamps = {}
+    }
+  }
+  const now = Date.now()
+  for (const tabId of ids) {
+    if ((activeOpsByTab.get(tabId) ?? 0) > 0 || hasPendingDialog(tabId)) {
+      continue
+    }
+    const lastSeen = Number(timestamps[String(tabId)] ?? 0)
+    if (lastSeen === 0 || now - lastSeen >= idleDetachMs) {
+      await detachTab(tabId, true)
+    }
+  }
 }
 
 function scheduleIdleDetach(tabId) {
@@ -101,7 +209,10 @@ export function endTabWork(tabId) {
   const next = Math.max(0, (activeOpsByTab.get(tabId) ?? 1) - 1)
   if (next === 0) {
     activeOpsByTab.delete(tabId)
-    scheduleIdleDetach(tabId)
+    if (attached.has(tabId)) {
+      void recordAttachedTimestamp(tabId)
+      scheduleIdleDetach(tabId)
+    }
   } else {
     activeOpsByTab.set(tabId, next)
   }
@@ -143,11 +254,15 @@ export function inflightCount(tabId) {
   return map.size
 }
 
-export function cdp(tabId, method, params = {}) {
-  return chrome.debugger.sendCommand({ tabId }, method, params)
+export async function cdp(tabId, method, params = {}) {
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params)
+  } catch (error) {
+    throw enhanceDebuggerError(tabId, error)
+  }
 }
 
-export async function ensureAttached(tabId) {
+async function performAttach(tabId) {
   clearIdleTimer(tabId)
   const detaching = pendingDetachByTab.get(tabId)
   if (detaching) {
@@ -156,22 +271,54 @@ export async function ensureAttached(tabId) {
   if (attached.has(tabId)) {
     return
   }
+  let alreadyAttached = false
   try {
     await chrome.debugger.attach({ tabId }, "1.3")
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     if (!message.includes("Another debugger is already attached")) {
-      throw new Error(`cannot attach to tab ${tabId}: ${message}`)
+      throw enhanceDebuggerError(tabId, error)
+    }
+    alreadyAttached = true
+  }
+  if (alreadyAttached) {
+    const ownIds = await ownAttachedTabIds()
+    if (!ownIds.has(tabId)) {
+      try {
+        await chrome.debugger.sendCommand({ tabId }, "Runtime.enable", {})
+      } catch {
+        throw new Error(
+          `another debugger (such as DevTools or a password manager extension) is attached to tab ${tabId}; close DevTools or disable autofill on this site`,
+        )
+      }
     }
   }
-  attached.add(tabId)
   await cdp(tabId, "Page.enable", {}).catch(() => false)
   await cdp(tabId, "Runtime.enable", {}).catch(() => false)
   await cdp(tabId, "Network.enable", {}).catch(() => false)
+  await cdp(tabId, "Log.enable", {}).catch(() => false)
   await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => false)
+  attached.add(tabId)
+  void recordAttachedTimestamp(tabId)
   if ((activeOpsByTab.get(tabId) ?? 0) === 0) {
     scheduleIdleDetach(tabId)
   }
+}
+
+export async function ensureAttached(tabId) {
+  if (attached.has(tabId) && !pendingDetachByTab.has(tabId)) {
+    clearIdleTimer(tabId)
+    return
+  }
+  const existing = pendingAttachByTab.get(tabId)
+  if (existing) {
+    return existing
+  }
+  const task = performAttach(tabId).finally(() => {
+    pendingAttachByTab.delete(tabId)
+  })
+  pendingAttachByTab.set(tabId, task)
+  return task
 }
 
 export async function evaluate(tabId, expression, awaitPromise = false) {
@@ -188,15 +335,47 @@ export async function evaluate(tabId, expression, awaitPromise = false) {
 }
 
 export async function injectedScript(name) {
-  const response = await fetch(chrome.runtime.getURL(`injected/${name}.js`), { cache: "no-store" })
+  const cached = scriptCache.get(name)
+  if (cached !== undefined) {
+    return cached
+  }
+  const response = await fetch(chrome.runtime.getURL(`injected/${name}.js`))
   if (!response.ok) {
     throw new Error(`injected script ${name} failed (${response.status})`)
   }
-  return (await response.text()).replace(/^\s*;+/, "")
+  const text = (await response.text()).replace(/^\s*;+/, "")
+  scriptCache.set(name, text)
+  return text
 }
 
-export async function runInPage(tabId, name) {
-  return evaluate(tabId, await injectedScript(name))
+export async function setViewport(tabId, params = {}) {
+  await ensureAttached(tabId)
+  if (params.reset === true) {
+    await cdp(tabId, "Emulation.clearDeviceMetricsOverride", {}).catch(() => false)
+    await cdp(tabId, "Emulation.setEmulatedMedia", { features: [] }).catch(() => false)
+    return { tabId, reset: true }
+  }
+  if (typeof params.width === "number" && typeof params.height === "number") {
+    await cdp(tabId, "Emulation.setDeviceMetricsOverride", {
+      width: Math.max(200, Math.round(params.width)),
+      height: Math.max(200, Math.round(params.height)),
+      deviceScaleFactor: typeof params.dpr === "number" && params.dpr > 0 ? params.dpr : 0,
+      mobile: params.mobile === true,
+    })
+  }
+  if (typeof params.colorScheme === "string") {
+    const scheme = params.colorScheme.trim().toLowerCase()
+    const features =
+      scheme === "dark" || scheme === "light"
+        ? [{ name: "prefers-color-scheme", value: scheme }]
+        : []
+    await cdp(tabId, "Emulation.setEmulatedMedia", { features })
+  }
+  const metrics = await evaluate(
+    tabId,
+    `({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 })`,
+  ).catch(() => ({}))
+  return { tabId, ...metrics }
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -210,6 +389,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Runtime.exceptionThrown") {
     recordException(tabId, params)
+    return
+  }
+  if (method === "Log.entryAdded") {
+    recordLogEntry(tabId, params)
     return
   }
   if (method === "Network.requestWillBeSent") {
@@ -257,6 +440,7 @@ chrome.debugger.onDetach.addListener((source) => {
     attached.delete(source.tabId)
     inflightByTab.delete(source.tabId)
     clearDialogState(source.tabId, true)
+    void removeAttachedTimestamp(source.tabId)
   }
 })
 
@@ -267,4 +451,5 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   activeOpsByTab.delete(tabId)
   clearDialogState(tabId, false)
   clearTelemetry(tabId)
+  void removeAttachedTimestamp(tabId)
 })

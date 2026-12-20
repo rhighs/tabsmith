@@ -2,7 +2,7 @@ import { extractTarget, keyAction, pointerAction } from "./actions.js"
 import { ensureAttached } from "./cdp.js"
 import { scrollAction } from "./controls.js"
 import { assertNoPendingDialog, hasPendingDialog, withDialogPolicy } from "./dialogs.js"
-import { captureSnapshot, observeTab } from "./observe.js"
+import { captureSnapshot, evalAction, observeTab } from "./observe.js"
 import { settlePage, waitForCondition, waitForLoad } from "./settle.js"
 
 export const MAX_BATCH_STEPS = 50
@@ -27,18 +27,34 @@ function normalizeTargetFields(step, preferInput) {
     ...(typeof step?.selector === "string" ? { selector: step.selector } : {}),
     ...(typeof step?.targetText === "string"
       ? { targetText: step.targetText }
-      : step?.kind === "click" && typeof step?.text === "string"
+      : (step?.kind === "click" || step?.kind === "hover") && typeof step?.text === "string"
         ? { targetText: step.text }
         : {}),
     preferInput,
   }
 }
 
+function clampWaitFor(raw, remainingMs) {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  const budget = Math.max(100, remainingMs)
+  if (typeof raw === "string") {
+    return { any: raw, timeoutMs: Math.min(8_000, budget) }
+  }
+  if (typeof raw === "object") {
+    const requested = typeof raw.timeoutMs === "number" ? raw.timeoutMs : 8_000
+    return { ...raw, timeoutMs: Math.min(requested, budget) }
+  }
+  return undefined
+}
+
 async function runSingleStep(tab, step, options) {
-  const { cursor, remainingMs, navigateTab } = options
+  const { remainingMs, navigateTab } = options
   const kind = step?.kind
   switch (kind) {
-    case "click": {
+    case "click":
+    case "hover": {
       const targetFields = normalizeTargetFields(step, false)
       const hasCoords = typeof step.x === "number" && typeof step.y === "number"
       if (
@@ -48,14 +64,17 @@ async function runSingleStep(tab, step, options) {
         !targetFields.targetText &&
         !targetFields.smartTarget
       ) {
-        throw new Error("click step needs ref, selector, text, target, or x/y")
+        throw new Error(`${kind} step needs ref, selector, text, target, or x/y`)
       }
       const res = await pointerAction(tab, {
         ...targetFields,
         ...(hasCoords ? { x: step.x, y: step.y } : {}),
-        click: true,
+        click: kind === "click",
+        button: step.button,
+        modifiers: step.modifiers,
         clickCount: step.clickCount,
-        cursor: step.cursor ?? cursor,
+        clipboard: step.clipboard,
+        dragTo: step.dragTo,
         dialog: step.dialog,
         dialogPrompt: step.dialogPrompt,
       })
@@ -66,6 +85,7 @@ async function runSingleStep(tab, step, options) {
         ...(typeof res.urlChanged === "boolean" ? { urlChanged: res.urlChanged } : {}),
         ...(typeof res.hitTarget === "boolean" ? { hitTarget: res.hitTarget } : {}),
         ...(res.hitElement ? { hitElement: res.hitElement } : {}),
+        ...(res.openedTabIds ? { openedTabIds: res.openedTabIds } : {}),
         ...(res.dialog ? { dialog: res.dialog } : {}),
       }
     }
@@ -80,25 +100,33 @@ async function runSingleStep(tab, step, options) {
         throw new Error("type step needs value or text")
       }
       const targetFields = normalizeTargetFields(step, true)
+      const hasCoords = typeof step.x === "number" && typeof step.y === "number"
       const hasTarget = Boolean(
-        targetFields.ref ||
+        hasCoords ||
+          targetFields.ref ||
           targetFields.selector ||
           targetFields.targetText ||
           targetFields.smartTarget,
       )
       if (!hasTarget) {
-        throw new Error("type step needs ref, selector, targetText, or target")
+        throw new Error("type step needs ref, selector, targetText, target, or x/y")
       }
       const res = await pointerAction(tab, {
         ...targetFields,
+        ...(hasCoords ? { x: step.x, y: step.y } : {}),
         click: step.click !== false,
         text,
         replace: step.replace === true,
-        cursor: step.cursor ?? cursor,
+        keystrokes: step.keystrokes === true,
+        clipboard: step.clipboard,
+        dialog: step.dialog,
+        dialogPrompt: step.dialogPrompt,
       })
       return {
         target: res.target,
         ...(typeof res.value === "string" ? { value: res.value } : {}),
+        ...(res.selectedLabel ? { selectedLabel: res.selectedLabel } : {}),
+        ...(res.dialog ? { dialog: res.dialog } : {}),
       }
     }
     case "key": {
@@ -117,22 +145,24 @@ async function runSingleStep(tab, step, options) {
         key: res.key,
         repeat: res.repeat,
         urlChanged: res.urlChanged,
+        ...(res.openedTabIds ? { openedTabIds: res.openedTabIds } : {}),
         ...(res.dialog ? { dialog: res.dialog } : {}),
       }
     }
     case "waitFor": {
       const spec =
         step.waitFor !== undefined
-          ? step.waitFor
-          : {
-              selector: step.selector,
-              text: step.text,
-              url: step.url,
-              timeoutMs: Math.min(
-                typeof step.timeoutMs === "number" ? step.timeoutMs : 8000,
-                Math.max(100, remainingMs),
-              ),
-            }
+          ? clampWaitFor(step.waitFor, remainingMs)
+          : clampWaitFor(
+              {
+                selector: step.selector,
+                text: step.text,
+                url: step.url,
+                state: step.state,
+                timeoutMs: typeof step.timeoutMs === "number" ? step.timeoutMs : 8000,
+              },
+              remainingMs,
+            )
       const res = await waitForCondition(tab.id, spec)
       return { matched: Boolean(res?.matched), elapsedMs: res?.elapsedMs ?? 0 }
     }
@@ -145,7 +175,7 @@ async function runSingleStep(tab, step, options) {
       const res = await navigateTab(tab, {
         url: step.url,
         action: step.action,
-        waitFor: step.waitFor,
+        waitFor: clampWaitFor(step.waitFor, remainingMs),
         dialog: step.dialog,
         dialogPrompt: step.dialogPrompt,
       })
@@ -161,13 +191,19 @@ async function runSingleStep(tab, step, options) {
       const target = extractTarget(targetFields)
       const res = await scrollAction(
         tab,
-        { direction: step.direction, amount: step.amount, intoView: step.intoView },
+        {
+          direction: step.direction,
+          amount: step.amount,
+          intoView: step.intoView,
+          wheel: step.wheel,
+        },
         target,
       )
       return {
         scrollX: res.scrollX,
         scrollY: res.scrollY,
         maxScrollY: res.maxScrollY,
+        ...(res.dialog ? { dialog: res.dialog } : {}),
       }
     }
     case "snapshot": {
@@ -178,8 +214,14 @@ async function runSingleStep(tab, step, options) {
         scope: step.scope,
         filter: step.filter,
         limit: step.limit,
+        diff: step.diff,
+        ax: step.ax,
       })
-      return { snapshot: snap, count: snap.elements?.length ?? 0 }
+      return { snapshot: snap, count: snap.elements?.length ?? snap.axLines?.length ?? 0 }
+    }
+    case "eval": {
+      const res = await evalAction(tab.id, { expression: step.expression })
+      return { value: res.value, type: res.type }
     }
     default:
       throw new Error(`unknown batch step kind: ${String(kind)}`)
@@ -201,7 +243,6 @@ export async function runBatch(tab, params, navigateTab) {
       ? Math.round(params.timeoutMs)
       : DEFAULT_BATCH_TIMEOUT_MS
   const timeoutMs = Math.min(requestedTimeout, MAX_BATCH_TIMEOUT_MS)
-  const cursor = params?.cursor === true
   const deadline = Date.now() + timeoutMs
 
   return withDialogPolicy(tab.id, params?.dialog, params?.dialogPrompt, async () => {
@@ -231,11 +272,11 @@ export async function runBatch(tab, params, navigateTab) {
         }
       }
       try {
-        const outcome = await runSingleStep(tab, step, { cursor, remainingMs, navigateTab })
+        const outcome = await runSingleStep(tab, step, { remainingMs, navigateTab })
         results.push({ index, kind: step.kind, ok: true, ...outcome })
         if (outcome.dialog?.pending) {
           if (index < steps.length - 1) {
-            const reason = `a JavaScript ${outcome.dialog.type} dialog opened at step ${index}: ${JSON.stringify(outcome.dialog.message)} — pass dialog: "accept" | "dismiss" or call browser_dialog`
+            const reason = `a JavaScript ${outcome.dialog.type} dialog opened at step ${index}: ${JSON.stringify(outcome.dialog.message)}; pass --dialog accept|dismiss or run tabsmith dialog`
             return {
               tabId: tab.id,
               ok: false,

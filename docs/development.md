@@ -12,23 +12,24 @@ bun run e2e:chrome
 
 The acceptance run loads the extension into a throwaway Chrome profile, pairs via the local approval page, and exercises snapshots, pointer actions, form fills, batches, native JS dialogs, console and network telemetry, scrolling, native `<select>` controls, history navigation, parallel sessions, tab auto-close, and service-restart recovery.
 
-The repository follows the Superaligned guideline catalog. The scopes, allowlist, ceilings, and current debt are in [guidelines.md](guidelines.md).
+The repository follows the Superaligned guideline catalog. The scopes, ceilings, and current debt are in [guidelines.md](guidelines.md).
 
 ## Versions and releasing
 
-Tabsmith follows [Semantic Versioning](https://semver.org) (`X.Y.Z`). `package.json` holds the single product version, mirrored into `extension/manifest.json` (`version` holds the numeric `X.Y.Z` core required by Chrome; `version_name` holds the full SemVer string). The guards and release workflow fail on any drift.
+Tabsmith follows [Semantic Versioning](https://semver.org) (`X.Y.Z`). `package.json` holds the single product version, mirrored into `extension/manifest.json` (`version` holds the numeric `X.Y.Z` core required by Chrome; `version_name` holds the full SemVer string). The guards and release scripts fail on any drift.
 
 See [RELEASING.md](../RELEASING.md) for the full release procedure:
 
 ```bash
-bun run release:prepare 0.4.0
-git-cliff --tag v0.4.0 -o CHANGELOG.md
-git add CHANGELOG.md && git commit -m "docs(release): update changelog for 0.4.0"
-git tag -a v0.4.0 -m v0.4.0
-git push origin main && git push origin v0.4.0
+bun run release:prepare 0.4.3
+git-cliff --tag v0.4.3 -o CHANGELOG.md
+git add CHANGELOG.md && git commit -m "docs(release): update changelog for 0.4.3"
+git tag -a v0.4.3 -m v0.4.3
+git push origin main && git push origin v0.4.3
+bun run publish v0.4.3
 ```
 
-Pushing `vX.Y.Z` triggers `.github/workflows/release.yml`, which verifies the tag against both manifests, builds and smokes `tabsmith` for `darwin-arm64`, `darwin-x64`, `linux-x86_64`, and `linux-aarch64`, packages `tabsmith-browser-bridge-vX.Y.Z.zip`, generates `checksums.txt` and `latest.json`, and creates the GitHub Release. For offline or manual publishing from macOS, `bun run publish vX.Y.Z` builds and publishes the same artifacts locally.
+`bun run publish vX.Y.Z` verifies the tag against both manifests, builds and smokes `tabsmith` for release targets, packages `tabsmith-browser-bridge-vX.Y.Z.zip`, generates `checksums.txt` and `latest.json`, and publishes the GitHub Release locally.
 
 ## Chrome Web Store
 

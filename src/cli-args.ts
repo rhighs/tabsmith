@@ -6,21 +6,29 @@ import type {
   ObserveMode,
   ScrollDirectionInput,
   WaitForInput,
+  WaitForStateInput,
 } from "./tools.ts"
 
 const BOOLEAN_FLAGS = new Set([
   "json",
+  "verbose",
   "click",
   "clipboard",
   "replace",
+  "keystrokes",
   "help",
-  "stdio",
-  "no-cursor",
   "reveal",
   "annotate",
+  "full-page",
   "active",
   "keep-open",
+  "id",
   "all",
+  "force",
+  "agent",
+  "diff",
+  "ax",
+  "boxes",
   "accept",
   "dismiss",
   "clear",
@@ -29,6 +37,60 @@ const BOOLEAN_FLAGS = new Set([
   "forward",
   "reload",
   "into-view",
+  "wheel",
+  "mobile",
+  "reset",
+])
+
+const KNOWN_FLAGS = new Set([
+  ...BOOLEAN_FLAGS,
+  "tab",
+  "tabs",
+  "session",
+  "scope",
+  "filter",
+  "limit",
+  "selector",
+  "max-chars",
+  "ref",
+  "target",
+  "x",
+  "y",
+  "button",
+  "modifiers",
+  "click-count",
+  "drag-to",
+  "text",
+  "direction",
+  "amount",
+  "repeat",
+  "dialog",
+  "dialog-prompt",
+  "prompt",
+  "policy",
+  "level",
+  "status-min",
+  "type",
+  "url",
+  "body",
+  "steps",
+  "file",
+  "fields",
+  "submit",
+  "timeout",
+  "out",
+  "format",
+  "quality",
+  "observe",
+  "wait-selector",
+  "wait-text",
+  "wait-url",
+  "wait-state",
+  "wait-timeout",
+  "width",
+  "height",
+  "dpr",
+  "color-scheme",
 ])
 
 export type ParsedArgs = {
@@ -39,19 +101,46 @@ export type ParsedArgs = {
 export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   const flags: Record<string, string | true> = {}
   const positionals: string[] = []
+  let restPositional = false
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? ""
+    if (restPositional) {
+      positionals.push(arg)
+      continue
+    }
+    if (arg === "--") {
+      restPositional = true
+      continue
+    }
     if (!arg.startsWith("--")) {
       positionals.push(arg)
       continue
     }
-    const [name = "", inline] = arg.slice(2).split("=", 2)
+    const body = arg.slice(2)
+    const eq = body.indexOf("=")
+    const name = eq === -1 ? body : body.slice(0, eq)
+    const inline = eq === -1 ? undefined : body.slice(eq + 1)
+    if (!KNOWN_FLAGS.has(name)) {
+      throw new Error(`unknown flag: --${name}`)
+    }
     if (inline !== undefined) {
       flags[name] = inline
       continue
     }
     const next = argv[index + 1]
-    if (!BOOLEAN_FLAGS.has(name) && next !== undefined && !next.startsWith("--")) {
+    if (name === "submit") {
+      if (next !== undefined && !next.startsWith("--") && !next.includes("=")) {
+        flags[name] = next
+        index += 1
+      } else {
+        flags[name] = true
+      }
+      continue
+    }
+    if (!BOOLEAN_FLAGS.has(name)) {
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error(`--${name} requires a value`)
+      }
       flags[name] = next
       index += 1
       continue
@@ -69,6 +158,18 @@ export const numberFlag = (flags: ParsedArgs["flags"], name: string): number | u
   const value = Number(raw)
   if (!Number.isInteger(value)) {
     throw new Error(`--${name} must be an integer`)
+  }
+  return value
+}
+
+export const floatFlag = (flags: ParsedArgs["flags"], name: string): number | undefined => {
+  const raw = flags[name]
+  if (raw === undefined || raw === true) {
+    return undefined
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value)) {
+    throw new Error(`--${name} must be a number`)
   }
   return value
 }
@@ -97,36 +198,27 @@ export const numberListFlag = (flags: ParsedArgs["flags"], name: string): number
   return values.length > 0 ? values : undefined
 }
 
+const waitStateFlag = (flags: ParsedArgs["flags"]): WaitForStateInput | undefined => {
+  const raw = stringFlag(flags, "wait-state")
+  if (raw === undefined) {
+    return undefined
+  }
+  if (raw === "attached" || raw === "visible" || raw === "hidden" || raw === "detached") {
+    return raw
+  }
+  throw new Error("--wait-state must be attached, visible, hidden, or detached")
+}
+
 export const waitForFlags = (flags: ParsedArgs["flags"]): WaitForInput | undefined => {
   const selector = stringFlag(flags, "wait-selector")
   const text = stringFlag(flags, "wait-text")
   const url = stringFlag(flags, "wait-url")
+  const state = waitStateFlag(flags)
   const timeoutMs = numberFlag(flags, "wait-timeout")
   if (selector === undefined && text === undefined && url === undefined) {
     return undefined
   }
-  return { selector, text, url, timeoutMs }
-}
-
-export const cursorFlag = (flags: ParsedArgs["flags"]): boolean | undefined => {
-  if (flags["no-cursor"] === true) {
-    return false
-  }
-  const raw = flags.cursor
-  if (raw === undefined) {
-    return undefined
-  }
-  if (raw === true) {
-    return true
-  }
-  const normalized = raw.trim().toLowerCase()
-  if (normalized === "false" || normalized === "0" || normalized === "off") {
-    return false
-  }
-  if (normalized === "true" || normalized === "1" || normalized === "on") {
-    return true
-  }
-  throw new Error("--cursor must be true or false")
+  return { selector, text, url, state, timeoutMs }
 }
 
 export const observeFlag = (flags: ParsedArgs["flags"]): ObserveMode | undefined => {
@@ -138,6 +230,30 @@ export const observeFlag = (flags: ParsedArgs["flags"]): ObserveMode | undefined
     return raw
   }
   throw new Error("--observe must be none, snapshot, text, or screenshot")
+}
+
+export const buttonFlag = (flags: ParsedArgs["flags"]): "left" | "right" | "middle" | undefined => {
+  const raw = stringFlag(flags, "button")
+  if (raw === undefined) {
+    return undefined
+  }
+  if (raw === "left" || raw === "right" || raw === "middle") {
+    return raw
+  }
+  throw new Error("--button must be left, right, or middle")
+}
+
+export const imageFormatFlag = (
+  flags: ParsedArgs["flags"],
+): "png" | "jpeg" | "webp" | undefined => {
+  const raw = stringFlag(flags, "format")
+  if (raw === undefined) {
+    return undefined
+  }
+  if (raw === "png" || raw === "jpeg" || raw === "webp") {
+    return raw
+  }
+  throw new Error("--format must be png, jpeg, or webp")
 }
 
 export const dialogFlag = (flags: ParsedArgs["flags"]): DialogActionInput | undefined => {
@@ -201,76 +317,95 @@ export const scrollDirectionFlag = (
   throw new Error("--direction must be up, down, left, right, top, or bottom")
 }
 
+export const parseDragTarget = (
+  raw: string | undefined,
+):
+  | { ref?: string; selector?: string; smartTarget?: string; x?: number; y?: number }
+  | undefined => {
+  if (raw === undefined) {
+    return undefined
+  }
+  const coords = /^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(raw.trim())
+  if (coords) {
+    return { x: Number(coords[1]), y: Number(coords[2]) }
+  }
+  if (/^e\d{1,5}$/.test(raw.trim())) {
+    return { ref: raw.trim() }
+  }
+  return { smartTarget: raw.trim() }
+}
+
 export const usage = `tabsmith ${VERSION}
 
 Usage:
-  tabsmith mcp             Serve MCP over HTTP on 127.0.0.1 (default)
-  tabsmith mcp --stdio     Serve MCP on stdio instead
-  tabsmith http            Alias for "tabsmith mcp"
-  tabsmith stdio           Alias for "tabsmith mcp --stdio"
+  tabsmith daemon          Run the local bridge daemon on 127.0.0.1
+  tabsmith service [install|start|stop|restart|uninstall|status] [--json]
+                           Manage the macOS launchd bridge daemon
+  tabsmith doctor [--json] Check daemon, plist, binary freshness, and extension health
+  tabsmith status [--json] Show bridge and extension state
   tabsmith pair            Print a pairing code and wait for Chrome
-  tabsmith status          Show bridge and extension state
-  tabsmith tabs            List open tabs
-  tabsmith open <url...> [--active] [--keep-open]
-                           Open one or more URLs in background agent tabs
-  tabsmith close [--tab n | --tabs n,m | --all]
-                           Close one, several, or all agent tabs
+  tabsmith tabs [--agent] [--filter text] [--limit n] [--reveal]
+                           List open Chrome tabs
+  tabsmith open <url...> [--active] [--keep-open] [--id]
+                           Open URL(s) in background agent tabs
+  tabsmith close [--tab n | --tabs n,m | --all] [--force]
+                           Close one, several, or session agent tabs
   tabsmith group [--tab n] Move a tab into the Tabsmith group
-  tabsmith snapshot [--tab n | --tabs n,m] [--scope css] [--filter text] [--limit n] [--reveal]
-                           List interactive elements with refs, state, and positions
-  tabsmith pointer (--ref e1 | --selector css | --x n --y n)
-                   [--click] [--click-count 2|3] [--clipboard] [--text s] [--replace]
-                   [--no-cursor] [--observe mode] [--tab n]
-                           Move, click, or type on the page (handles native <select>)
-  tabsmith scroll [up|down|left|right|top|bottom] [--amount n] [--ref e1 | --selector css] [--into-view] [--observe mode] [--tab n]
-                           Scroll the viewport or a scrollable element, or scroll a target into view
-  tabsmith key <key> [--repeat n] [--ref e1 | --selector css] [--observe mode] [--tab n]
-                           Press a named key or chord (Enter, ArrowDown, Meta+A)
+  tabsmith activate [--tab n]
+                           Focus a tab and its Chrome window
+  tabsmith snapshot [--tab n | --tabs n,m] [--scope css] [--filter text] [--limit n] [--diff] [--ax] [--boxes] [--reveal]
+                           List interactive elements, accessibility tree (--ax), or delta (--diff)
+  tabsmith text [--tab n | --tabs n,m] [--selector css] [--max-chars n] [--reveal]
+                           Read visible page text (pierces shadow DOM and same-origin iframes)
+  tabsmith eval <expr> [--tab n] [--out file] [--reveal]
+                           Evaluate JavaScript in page context
+  tabsmith pointer (--ref e1 | --selector css | --target text | --x n --y n)
+                   [--click] [--button left|right|middle] [--modifiers Mod+...] [--click-count 2|3]
+                   [--drag-to ref|css|x,y] [--clipboard] [--text s] [--replace] [--keystrokes]
+                   [--dialog accept|dismiss] [--dialog-prompt s] [--observe mode] [--tab n]
+                           Move, click, drag, type, or select native <select> options
+  tabsmith scroll [up|down|left|right|top|bottom] [--amount n] [--wheel] [--ref e1 | --selector css] [--into-view] [--observe mode] [--tab n]
+                           Scroll the viewport or an element, or dispatch CDP wheel events
+  tabsmith key <chord> [--repeat n] [--ref e1 | --selector css] [--dialog accept|dismiss] [--observe mode] [--tab n]
+                           Press a named key or chord (Enter, ArrowDown, Meta+A, Meta+Shift+Z)
   tabsmith dialog [--accept | --dismiss] [--prompt text] [--policy accept|dismiss|none] [--tab n]
-                           Inspect or handle an open JS alert/confirm/prompt dialog
+                           Inspect or handle an open JS dialog, or set per-tab policy
   tabsmith console [--level error|warn|info|log|debug] [--filter text] [--limit n] [--clear] [--tab n | --tabs n,m]
-                           Read buffered browser console logs and exceptions
-  tabsmith network [--failed] [--status-min n] [--type Fetch,XHR] [--url text] [--limit n] [--clear] [--tab n | --tabs n,m]
-                           Read buffered browser network requests
+                           Read buffered console logs, exceptions, and browser log entries
+  tabsmith network [--failed] [--status-min n] [--type Fetch,XHR] [--url text] [--body reqId] [--limit n] [--clear] [--tab n | --tabs n,m]
+                           Read buffered network requests or fetch one response body (--body)
   tabsmith upload <file...> [--ref e1 | --selector css] [--observe mode] [--tab n]
                            Attach allow-listed local file(s) to a file input
-  tabsmith batch (--steps json | --file path) [--observe mode] [--timeout ms] [--tab n]
-                           Run an ordered list of steps in one round trip
-  tabsmith fill (--fields json | target=value...) [--submit [target]] [--observe mode] [--tab n]
+  tabsmith batch (--steps json | --file path|-) [--dialog accept|dismiss] [--observe mode] [--timeout ms] [--tab n]
+                           Run up to 50 ordered steps in one round trip
+  tabsmith fill (--fields json | target=value...) [--submit [target]] [--dialog accept|dismiss] [--observe mode] [--tab n]
                            Fill multiple form fields and optionally submit
-  tabsmith text [--tab n | --tabs n,m] [--selector css] [--max-chars n] [--reveal]
-                           Read the visible page text (optionally scoped to a selector)
-  tabsmith copy (--ref e1 | --selector css) [--out file|-] [--tab n]
-                           Copy a raw element value/text to a 0600 file or stdout
-  tabsmith navigate (<url> | --back | --forward | --reload) [--tab n] [--observe mode]
+  tabsmith copy (--ref e1 | --selector css) --out <file|-> [--tab n]
+                           Copy a raw element value/text to a 0600 file (or stdout with --out -)
+  tabsmith navigate (<url> | --back | --forward | --reload) [--dialog accept|dismiss] [--observe mode] [--tab n]
                            Load a URL or navigate tab history
-  tabsmith screenshot [--tab n | --tabs n,m] [--annotate] [--out file]
-                           Capture the tab(s) as PNG (default: ./tabsmith-<tab>-<time>.png)
-  tabsmith service [install|start|stop|restart|uninstall] [--json]
-                           Keep the HTTP server running under launchd (macOS)
-  tabsmith extension reload
-                           Reload the Chrome extension service worker
-  tabsmith extension-path  Print the unpacked Chrome extension path
-  tabsmith --help          Show this help
+  tabsmith screenshot [--tab n | --tabs n,m] [--annotate] [--full-page] [--ref e1 | --selector css] [--format png|jpeg|webp] [--quality n] [--out file|-]
+                           Capture the tab(s) as an image
+  tabsmith viewport [--width n --height n] [--dpr n] [--mobile] [--color-scheme dark|light|none] [--reset] [--tab n]
+                           Emulate viewport dimensions, device pixel ratio, or color scheme
+  tabsmith extension <reload|path>
+                           Reload the extension service worker or print its unpacked path
 
-Flags:
-  --json                   Print tool results as JSON on stdout
-  --out -                  Write screenshot PNG or copied value to stdout
-  --observe <mode>         Return snapshot, text, or screenshot after pointer/navigate
-  --reveal                 Do not redact secret-looking strings in snapshot/text
-  --wait-selector <css>    Wait until a CSS selector appears
-  --wait-text <text>       Wait until visible text appears
-  --wait-url <pattern>     Wait until the tab URL matches
+Global flags:
+  --session <id>           Isolate tab ownership for parallel agents (or set TABSMITH_SESSION)
+  --json                   Print structured JSON on stdout
+  --verbose                Log bridge connection diagnostics to stderr
+  --reveal                 Do not redact secret-looking values in output
+  --observe <mode>         Return snapshot, text, or screenshot after an action
+  --wait-selector <css>    Wait for a CSS selector
+  --wait-text <text>       Wait for visible text
+  --wait-url <pattern>     Wait for the tab URL (substring, * glob, or re:<pattern>)
+  --wait-state <state>     Wait condition state: attached, visible, hidden, or detached
   --wait-timeout <ms>      Timeout for --wait-* flags (default 8000)
 
 Environment:
   TABSMITH_PORT            Bridge port (default 47389)
-  TABSMITH_MCP_PORT        MCP HTTP port (default 47390)
-  TABSMITH_MCP_PATH        MCP HTTP path (default /mcp)
-  TABSMITH_CURSOR          Set to 0 or false to disable cursor animation by default
+  TABSMITH_SESSION         Default session ID for parallel CLI isolation
   TABSMITH_UPLOAD_DIRS     Colon-separated allow-listed directories for upload
-  TABSMITH_KEEP_TABS       Set to 1 or true to keep session tabs open on disconnect
   TABSMITH_DATA_DIR        State directory (default ~/.local/share/tabsmith)
-  TABSMITH_STATE_FILE      Owner record path override
-  TABSMITH_STORAGE_FILE    Token store path override
 `

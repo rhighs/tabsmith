@@ -674,17 +674,16 @@ try {
     tabId: tab.id,
     ref: spaBtn.ref,
     click: true,
-    cursor: false,
   })
   const fastElapsed = Date.now() - fastStart
   if (fastElapsed >= 250) {
-    throw new Error(`cursor:false pointer too slow (${fastElapsed}ms)`)
+    throw new Error(`pointer click too slow (${fastElapsed}ms)`)
   }
   const fastText = await bridge.request("page.text", { tabId: tab.id })
   if (!String(fastText.text).includes("Clicked fast")) {
-    throw new Error(`cursor:false click did not fire: ${fastText.text}`)
+    throw new Error(`fast click did not fire: ${fastText.text}`)
   }
-  log(`fast cursor:false click ok (${fastElapsed}ms)`)
+  log(`fast click ok (${fastElapsed}ms)`)
 
   await bridge.request("page.navigate", {
     tabId: tab.id,
@@ -776,7 +775,7 @@ try {
   const secretText = await browser.text({ channel: toolChannel }, tab.id)
   if (
     JSON.stringify(secretText).includes(TEST_OAUTH_SECRET) ||
-    !JSON.stringify(secretText).includes("GOCSPX-…[redacted]")
+    !JSON.stringify(secretText).includes("GOCSPX-...[redacted]")
   ) {
     throw new Error(`OAuth secret was not redacted in browser.text: ${JSON.stringify(secretText)}`)
   }
@@ -900,11 +899,49 @@ try {
     throw new Error(`expected truncation metadata: ${JSON.stringify(limitedSnap)}`)
   }
   const annotatedShot = await bridge.request("page.screenshot", { tabId: tab.id, annotate: true })
-  if (!annotatedShot.data || annotatedShot.annotated !== true) {
-    throw new Error("annotated screenshot did not return annotated PNG")
+  if (
+    !annotatedShot.data ||
+    annotatedShot.annotated !== true ||
+    !annotatedShot.viewport?.width ||
+    !Array.isArray(annotatedShot.elements)
+  ) {
+    throw new Error("annotated screenshot missing viewport or ref elements")
   }
+  const diffSnap = await bridge.request("page.snapshot", { tabId: tab.id, diff: true })
+  if (diffSnap.diff !== true) {
+    throw new Error(`snapshot diff failed: ${JSON.stringify(diffSnap)}`)
+  }
+  const axSnap = await bridge.request("page.snapshot", { tabId: tab.id, ax: true })
+  if (!Array.isArray(axSnap.axLines) || axSnap.axLines.length === 0) {
+    throw new Error(`snapshot ax failed: ${JSON.stringify(axSnap)}`)
+  }
+  const evalOut = await bridge.request("page.eval", {
+    tabId: tab.id,
+    expression: "({ title: document.title, count: document.querySelectorAll('button').length })",
+  })
+  if (!String(evalOut.value).includes("Rich Snapshot")) {
+    throw new Error(`page.eval failed: ${JSON.stringify(evalOut)}`)
+  }
+  const vpOut = await bridge.request("page.viewport", {
+    tabId: tab.id,
+    width: 1024,
+    height: 768,
+    dpr: 2,
+    colorScheme: "dark",
+  })
+  if (vpOut.width !== 1024 || vpOut.height !== 768 || vpOut.dpr !== 2) {
+    throw new Error(`page.viewport failed: ${JSON.stringify(vpOut)}`)
+  }
+  const darkEval = await bridge.request("page.eval", {
+    tabId: tab.id,
+    expression: "window.matchMedia('(prefers-color-scheme: dark)').matches",
+  })
+  if (darkEval.value !== "true") {
+    throw new Error(`colorScheme dark emulation failed: ${JSON.stringify(darkEval)}`)
+  }
+  await bridge.request("page.viewport", { tabId: tab.id, reset: true })
   log(
-    "rich snapshot (roles, state, shadow DOM, iframe, scope/filter, truncation, annotated shot) ok",
+    "rich snapshot (roles, state, shadow DOM, iframe, scope/filter, diff, ax, eval, viewport, annotated shot) ok",
   )
 
   await bridge.request("page.navigate", { tabId: tab.id, url: `${fixtureUrl}/batch-demo` })
@@ -1013,7 +1050,7 @@ try {
   try {
     await bridge.request("page.text", { sessionId: "session-multi" })
   } catch (error) {
-    if (String(error).includes("multiple agent tabs")) {
+    if (String(error).includes("multiple tabs")) {
       ambiguousFailed = true
     }
   }
@@ -1079,7 +1116,7 @@ try {
   try {
     await bridge.request("page.text", { tabId: tab.id })
   } catch (error) {
-    if (String(error).includes("browser_dialog")) {
+    if (String(error).includes("tabsmith dialog")) {
       blockedReadFailed = true
     }
   }
@@ -1144,7 +1181,17 @@ try {
   if (failedUrls.some((item) => item.includes("/api/ok-200"))) {
     throw new Error(`failedOnly included 200 fetch: ${JSON.stringify(failedNet)}`)
   }
-  log("console and network telemetry (errors, uncaught exception, failedOnly filter, clear) ok")
+  const failEntry = (failedNet.entries ?? []).find((entry) => entry.url?.includes("/api/fail-500"))
+  const failBody = await bridge.request("page.networkBody", {
+    tabId: tab.id,
+    requestId: failEntry?.requestId,
+  })
+  if (!String(failBody.body ?? "").includes("boom")) {
+    throw new Error(`networkBody failed: ${JSON.stringify(failBody)}`)
+  }
+  log(
+    "console and network telemetry (errors, uncaught exception, failedOnly filter, response body, clear) ok",
+  )
 
   await bridge.request("page.navigate", { tabId: tab.id, url: `${fixtureUrl}/controls` })
   const selectFill = await bridge.request("page.fill", {

@@ -9,15 +9,18 @@ export const runServiceCommand = async (action: string, json: boolean): Promise<
   }
   const plan = servicePlan()
 
-  const present = (status: {
-    readonly loaded: boolean
-    readonly state: string
-    readonly pid: number | undefined
-  }) => {
+  const present = (
+    status: {
+      readonly loaded: boolean
+      readonly state: string
+      readonly pid: number | undefined
+    },
+    extra: Record<string, unknown> = {},
+  ) => {
     if (json) {
       console.log(
         JSON.stringify(
-          { label: plan.label, plist: plan.plistPath, program: plan.program, ...status },
+          { label: plan.label, plist: plan.plistPath, program: plan.program, ...status, ...extra },
           null,
           2,
         ),
@@ -50,22 +53,40 @@ export const runServiceCommand = async (action: string, json: boolean): Promise<
     case "install":
       unload(plan)
       writePlist(plan)
-      console.log(`wrote ${plan.plistPath}`)
+      if (!json) {
+        console.log(`wrote ${plan.plistPath}`)
+      }
       exitCode = await start()
       break
     case "start":
     case "restart":
       exitCode = await start()
       break
-    case "stop":
-      unload(plan)
-      console.log("stopped. Remove the plist with: tabsmith service uninstall")
+    case "stop": {
+      const result = unload(plan)
+      const status = readStatus(plan)
+      if (json) {
+        present(status, { ok: !status.loaded, stopped: !status.loaded })
+      } else {
+        console.log("stopped. Remove the plist with: tabsmith service uninstall")
+      }
+      if (!result.ok && status.loaded) {
+        console.error(`failed to stop the launchd service: ${result.stderr || result.stdout}`)
+        return 1
+      }
       return 0
-    case "uninstall":
+    }
+    case "uninstall": {
       unload(plan)
       removePlist(plan)
-      console.log(`removed ${plan.plistPath}`)
+      const status = readStatus(plan)
+      if (json) {
+        present(status, { ok: true, removed: true })
+      } else {
+        console.log(`removed ${plan.plistPath}`)
+      }
       return 0
+    }
     case "status":
       break
     default:

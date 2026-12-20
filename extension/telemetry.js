@@ -1,7 +1,10 @@
+import { cdp } from "./cdp.js"
+
 const MAX_ENTRIES = 200
 const DEFAULT_LIMIT = 50
 const MAX_TEXT_LENGTH = 2000
 const MAX_URL_LENGTH = 500
+const MAX_BODY_CHARS = 32_000
 
 const consoleByTab = new Map()
 const networkByTab = new Map()
@@ -28,6 +31,19 @@ function networkBuffers(tabId) {
   return { list, index }
 }
 
+function formatPreview(preview) {
+  if (!preview || !Array.isArray(preview.properties) || preview.properties.length === 0) {
+    return ""
+  }
+  const items = preview.properties
+    .slice(0, 12)
+    .map((prop) => `${prop.name}: ${prop.value ?? prop.type ?? ""}`)
+  const suffix = preview.overflow ? ", ..." : ""
+  return preview.subtype === "array"
+    ? `[${items.join(", ")}${suffix}]`
+    : `{${items.join(", ")}${suffix}}`
+}
+
 function formatRemoteArg(arg) {
   if (!arg || typeof arg !== "object") {
     return ""
@@ -41,6 +57,10 @@ function formatRemoteArg(arg) {
     } catch {
       return String(arg.value)
     }
+  }
+  const preview = formatPreview(arg.preview)
+  if (preview) {
+    return preview
   }
   if (typeof arg.description === "string" && arg.description.length > 0) {
     return arg.description
@@ -97,6 +117,29 @@ export function recordException(tabId, params) {
   })
 }
 
+export function recordLogEntry(tabId, params) {
+  const entry = params?.entry
+  if (!entry || typeof entry !== "object") {
+    return
+  }
+  const rawLevel = String(entry.level ?? "info").toLowerCase()
+  const level = rawLevel === "warning" ? "warn" : rawLevel
+  const source = typeof entry.source === "string" ? `[${entry.source}] ` : ""
+  const text = `${source}${String(entry.text ?? "")}`.trim().slice(0, MAX_TEXT_LENGTH)
+  if (!text) {
+    return
+  }
+  pushConsole(tabId, {
+    level,
+    text,
+    ...(typeof entry.url === "string" && entry.url.length > 0
+      ? { url: entry.url.slice(0, MAX_URL_LENGTH) }
+      : {}),
+    ...(typeof entry.lineNumber === "number" ? { line: entry.lineNumber + 1 } : {}),
+    timestamp: Date.now(),
+  })
+}
+
 export function recordNetworkRequest(tabId, params) {
   const requestId = params?.requestId
   const rawUrl = String(params?.request?.url ?? "")
@@ -106,6 +149,14 @@ export function recordNetworkRequest(tabId, params) {
   const { list, index } = networkBuffers(tabId)
   const existing = index.get(requestId)
   if (existing) {
+    if (params?.redirectResponse) {
+      const hops = existing.redirects ?? []
+      hops.push({
+        url: existing.url,
+        status: params.redirectResponse.status,
+      })
+      existing.redirects = hops
+    }
     existing.url = rawUrl.slice(0, MAX_URL_LENGTH)
     existing.method = String(params?.request?.method ?? existing.method)
     return
@@ -272,6 +323,25 @@ export function readNetwork(tabId, options = {}) {
     entries,
     total: matched.length,
     buffered,
+    ...(truncated ? { truncated: true } : {}),
+  }
+}
+
+export async function readNetworkBody(tabId, requestId) {
+  if (typeof requestId !== "string" || !requestId.trim()) {
+    throw new Error("network body needs a requestId")
+  }
+  const entry = networkIndexByTab.get(tabId)?.get(requestId.trim())
+  const response = await cdp(tabId, "Network.getResponseBody", { requestId: requestId.trim() })
+  const raw = String(response?.body ?? "")
+  const truncated = raw.length > MAX_BODY_CHARS
+  return {
+    tabId,
+    requestId: requestId.trim(),
+    ...(entry ? { url: entry.url, status: entry.status, mimeType: entry.mimeType } : {}),
+    base64Encoded: Boolean(response?.base64Encoded),
+    body: truncated ? raw.slice(0, MAX_BODY_CHARS) : raw,
+    totalLength: raw.length,
     ...(truncated ? { truncated: true } : {}),
   }
 }

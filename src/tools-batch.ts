@@ -2,6 +2,7 @@ import {
   buildObservedContent,
   type DialogPayload,
   formatDialogLine,
+  formatSnapshot,
   type ObservationPayload,
   type SnapshotPayload,
   type ToolContentPart,
@@ -14,6 +15,7 @@ import type {
   ScrollDirectionInput,
   ToolResult,
   ToolState,
+  WaitForInput,
 } from "./tools.ts"
 
 export type BatchTargetInput =
@@ -25,16 +27,30 @@ export type BatchTargetInput =
     }
 
 export type BatchStepInput = {
-  readonly kind: "click" | "type" | "key" | "waitFor" | "navigate" | "snapshot" | "scroll"
+  readonly kind:
+    | "click"
+    | "hover"
+    | "type"
+    | "key"
+    | "waitFor"
+    | "navigate"
+    | "snapshot"
+    | "scroll"
+    | "eval"
   readonly target?: BatchTargetInput | undefined
   readonly ref?: string | undefined
   readonly selector?: string | undefined
   readonly text?: string | undefined
   readonly targetText?: string | undefined
   readonly value?: string | undefined
+  readonly expression?: string | undefined
   readonly replace?: boolean | undefined
+  readonly keystrokes?: boolean | undefined
   readonly click?: boolean | undefined
+  readonly button?: "left" | "right" | "middle" | undefined
+  readonly modifiers?: string | undefined
   readonly clickCount?: number | undefined
+  readonly clipboard?: boolean | undefined
   readonly x?: number | undefined
   readonly y?: number | undefined
   readonly key?: string | undefined
@@ -43,12 +59,16 @@ export type BatchStepInput = {
   readonly action?: NavigateActionInput | undefined
   readonly direction?: ScrollDirectionInput | undefined
   readonly amount?: number | undefined
+  readonly wheel?: boolean | undefined
   readonly intoView?: boolean | undefined
+  readonly waitFor?: WaitForInput | undefined
+  readonly state?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly scope?: string | undefined
   readonly filter?: string | undefined
   readonly limit?: number | undefined
-  readonly cursor?: boolean | undefined
+  readonly diff?: boolean | undefined
+  readonly ax?: boolean | undefined
   readonly dialog?: DialogActionInput | undefined
   readonly dialogPrompt?: string | undefined
 }
@@ -68,6 +88,7 @@ type BatchStepResult = {
   readonly ok: boolean
   readonly target?: string
   readonly value?: string
+  readonly selectedLabel?: string
   readonly key?: string
   readonly url?: string
   readonly count?: number
@@ -89,7 +110,9 @@ type BatchResponse = {
 }
 
 const MAX_BATCH_STEPS = 50
+
 const DEFAULT_BATCH_TIMEOUT_MS = 30_000
+
 const MAX_BATCH_TIMEOUT_MS = 60_000
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -98,6 +121,9 @@ const redactStep = (step: BatchStepResult): BatchStepResult => ({
   ...step,
   ...(step.target === undefined ? {} : { target: redactSecrets(step.target) }),
   ...(step.value === undefined ? {} : { value: redactSecrets(step.value) }),
+  ...(step.selectedLabel === undefined ? {} : { selectedLabel: redactSecrets(step.selectedLabel) }),
+  ...(step.url === undefined ? {} : { url: redactSecrets(step.url) }),
+  ...(step.error === undefined ? {} : { error: redactSecrets(step.error) }),
   ...(step.snapshot === undefined ? {} : { snapshot: redactSnapshot(step.snapshot) }),
 })
 
@@ -108,6 +134,7 @@ const formatBatchResult = (raw: BatchResponse, reveal: boolean): ToolResult => {
     ? raw
     : {
         ...raw,
+        ...(raw.error === undefined ? {} : { error: redactSecrets(raw.error) }),
         ...(raw.steps === undefined ? {} : { steps: raw.steps.map(redactStep) }),
         ...(redactedDialog === undefined ? {} : { dialog: redactedDialog }),
         ...(redactedObservation === undefined ? {} : { observation: redactedObservation }),
@@ -127,20 +154,25 @@ const formatBatchResult = (raw: BatchResponse, reveal: boolean): ToolResult => {
     const status = step.ok ? "ok" : "FAIL"
     const detail = step.error
       ? step.error
-      : step.value !== undefined
-        ? `value=${JSON.stringify(step.value)}`
-        : step.key !== undefined
-          ? step.key
-          : step.url !== undefined
-            ? step.url
-            : step.target !== undefined
-              ? step.target
-              : step.count !== undefined
-                ? `${step.count} element(s)`
-                : step.scrollY !== undefined
-                  ? `scrollY=${step.scrollY}`
-                  : ""
-    lines.push(`  [${step.index}] ${step.kind} ${status}${detail ? ` — ${detail}` : ""}`)
+      : step.selectedLabel !== undefined
+        ? `selected=${JSON.stringify(step.selectedLabel)}`
+        : step.value !== undefined
+          ? `value=${JSON.stringify(step.value)}`
+          : step.key !== undefined
+            ? step.key
+            : step.url !== undefined
+              ? step.url
+              : step.target !== undefined
+                ? step.target
+                : step.count !== undefined
+                  ? `${step.count} element(s)`
+                  : step.scrollY !== undefined
+                    ? `scrollY=${step.scrollY}`
+                    : ""
+    lines.push(`  [${step.index}] ${step.kind} ${status}${detail ? `: ${detail}` : ""}`)
+    if (step.kind === "snapshot" && step.snapshot) {
+      lines.push(formatSnapshot(step.snapshot))
+    }
   }
   if (result.dialog) {
     lines.push(formatDialogLine(result.dialog))
@@ -162,7 +194,6 @@ export const batch = async (
     readonly tabId?: number | undefined
     readonly steps: readonly BatchStepInput[]
     readonly observe?: ObserveMode | undefined
-    readonly cursor?: boolean | undefined
     readonly dialog?: DialogActionInput | undefined
     readonly dialogPrompt?: string | undefined
     readonly timeoutMs?: number | undefined
@@ -210,7 +241,6 @@ export const fill = async (
     readonly fields: readonly FillFieldInput[]
     readonly submit?: boolean | BatchTargetInput | undefined
     readonly observe?: ObserveMode | undefined
-    readonly cursor?: boolean | undefined
     readonly dialog?: DialogActionInput | undefined
     readonly dialogPrompt?: string | undefined
     readonly timeoutMs?: number | undefined

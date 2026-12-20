@@ -1,5 +1,7 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { bestEffort } from "./best-effort.ts"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object"
@@ -47,8 +49,17 @@ export async function readOwnerRecord(file: string): Promise<OwnerRecord | undef
 }
 
 export async function writeOwnerRecord(file: string, record: OwnerRecord): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true })
-  await writeFile(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+  const dir = path.dirname(file)
+  await mkdir(dir, { recursive: true })
+  const temp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString("hex")}.tmp`)
+  try {
+    await writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+    await bestEffort("tightening owner record permissions", () => chmod(temp, 0o600))
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 export async function clearOwnerRecord(file: string, controlToken: string): Promise<void> {

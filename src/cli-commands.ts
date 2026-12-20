@@ -1,46 +1,24 @@
 import { readFile } from "node:fs/promises"
 import path from "node:path"
-import { Effect } from "effect"
 import { bestEffort } from "./best-effort.ts"
 import { isStaleExtension } from "./bridge.ts"
-import { asPromiseChannel, createBrowserChannel, type PromiseBrowserChannel } from "./channel.ts"
-import { type ParsedArgs, stringFlag, usage } from "./cli-args.ts"
-import {
-  bridgePort,
-  diskExtensionVersion,
-  EXTENSION_ORIGIN,
-  stateFile,
-  storageFile,
-} from "./config.ts"
-import { createFileStorage } from "./storage.ts"
+import type { PromiseBrowserChannel } from "./channel.ts"
+import { type ParsedArgs, stringFlag } from "./cli-args.ts"
+import { defaultSessionId, diskExtensionVersion } from "./config.ts"
+import { createBridgeChannel } from "./runtime.ts"
 import type { ToolResult } from "./tools.ts"
 import * as browser from "./tools.ts"
 
-const TOKEN_KEY = "extension-token"
-const log = (message: string) => console.error(`[tabsmith] ${message}`)
-const run = Effect.runPromise
+export const openChannel = (
+  options: { readonly proxyOnly?: boolean; readonly verbose?: boolean } = {},
+): Promise<PromiseBrowserChannel> =>
+  createBridgeChannel({
+    proxyOnly: options.proxyOnly ?? true,
+    verbose: options.verbose === true,
+  })
 
-export const openChannel = async (): Promise<PromiseBrowserChannel> => {
-  const storage = createFileStorage(storageFile())
-  return asPromiseChannel(
-    await run(
-      createBrowserChannel({
-        port: bridgePort(),
-        extensionOrigin: EXTENSION_ORIGIN,
-        stateFile: stateFile(),
-        location: process.cwd(),
-        log,
-        readExtensionToken: async () => {
-          const stored = await storage.get(TOKEN_KEY)
-          return typeof stored === "string" && stored.length > 0 ? stored : undefined
-        },
-        onToken: async (value: string) => {
-          await storage.set(TOKEN_KEY, value)
-        },
-      }),
-    ),
-  )
-}
+export const sessionFromFlags = (flags: ParsedArgs["flags"]): string | undefined =>
+  stringFlag(flags, "session") ?? defaultSessionId()
 
 export const textOf = (result: ToolResult): string =>
   result.content
@@ -54,33 +32,45 @@ export const errorOf = (result: ToolResult): string | undefined =>
 export const printResult = (result: ToolResult, json: boolean): number => {
   const error = errorOf(result)
   if (json) {
-    console.log(JSON.stringify({ ...result.metadata, content: result.content }, null, 2))
-  } else {
-    console.log(textOf(result))
+    console.log(
+      JSON.stringify(
+        { ok: error === undefined, ...result.metadata, content: result.content },
+        null,
+        2,
+      ),
+    )
+    return error === undefined ? 0 : 1
   }
   if (error !== undefined) {
     console.error(`error: ${error}`)
+    return 1
   }
-  return error === undefined ? 0 : 1
+  console.log(textOf(result))
+  return 0
 }
 
 export const failCommand = (message: string): number => {
-  console.error(message)
-  console.error(usage)
+  console.error(`error: ${message}`)
   return 1
 }
 
 export const withTool = async (
-  json: boolean,
+  flags: ParsedArgs["flags"],
   action: (state: browser.ToolState) => Promise<ToolResult>,
 ): Promise<number> => {
-  const channel = await openChannel()
+  const json = flags.json === true
+  const verbose = flags.verbose === true
+  const sessionId = sessionFromFlags(flags)
+  const channel = await openChannel({ proxyOnly: true, verbose })
   try {
-    return printResult(await action({ channel }), json)
+    return printResult(await action({ channel, sessionId }), json)
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
 }
+
+const extensionForMime = (mimeType: string): string =>
+  mimeType === "image/jpeg" ? "jpg" : mimeType === "image/webp" ? "webp" : "png"
 
 const writeOptionalImages = async (
   result: ToolResult,
@@ -92,10 +82,16 @@ const writeOptionalImages = async (
     return []
   }
   const out = stringFlag(flags, "out")
-  if (out === "-" && images.length === 1 && images[0]) {
-    process.stdout.write(Buffer.from(images[0].data, "base64"))
-    return ["-"]
+  if (out === "-") {
+    if (images.length > 1) {
+      throw new Error("--out - cannot be used with multiple screenshots")
+    }
+    if (images[0]) {
+      process.stdout.write(Buffer.from(images[0].data, "base64"))
+      return ["-"]
+    }
   }
+  const metaTabId = typeof result.metadata.tabId === "number" ? result.metadata.tabId : tabId
   const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-").replace("T", "-")
   const written: string[] = []
   for (let i = 0; i < images.length; i += 1) {
@@ -103,13 +99,14 @@ const writeOptionalImages = async (
     if (!image) {
       continue
     }
+    const ext = extensionForMime(image.mimeType)
     const fallback =
       images.length === 1
-        ? `tabsmith-${tabId ?? "active"}-${stamp}.png`
-        : `tabsmith-${i + 1}-${stamp}.png`
+        ? `tabsmith-${metaTabId ?? "tab"}-${stamp}.${ext}`
+        : `tabsmith-${i + 1}-${stamp}.${ext}`
     const target =
       out !== undefined && images.length > 1
-        ? path.resolve(out.replace(/(\.png)?$/, `-${i + 1}.png`))
+        ? path.resolve(out.replace(/(\.(?:png|jpe?g|webp))?$/i, `-${i + 1}.${ext}`))
         : path.resolve(out ?? fallback)
     await Bun.write(target, Buffer.from(image.data, "base64"))
     written.push(target)
@@ -118,14 +115,16 @@ const writeOptionalImages = async (
 }
 
 export const withObservedTool = async (
-  json: boolean,
   flags: ParsedArgs["flags"],
   tabId: number | undefined,
   action: (state: browser.ToolState) => Promise<ToolResult>,
 ): Promise<number> => {
-  const channel = await openChannel()
+  const json = flags.json === true
+  const verbose = flags.verbose === true
+  const sessionId = sessionFromFlags(flags)
+  const channel = await openChannel({ proxyOnly: true, verbose })
   try {
-    const result = await action({ channel })
+    const result = await action({ channel, sessionId })
     if (json) {
       return printResult(result, true)
     }
@@ -145,8 +144,9 @@ export const withObservedTool = async (
   }
 }
 
-export const printStatus = async (json: boolean) => {
-  const channel = await openChannel()
+export const printStatus = async (flags: ParsedArgs["flags"]): Promise<number> => {
+  const json = flags.json === true
+  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
   try {
     const value = await channel.status()
     const diskVersion = diskExtensionVersion()
@@ -165,10 +165,13 @@ export const printStatus = async (json: boolean) => {
           2,
         ),
       )
-      return
+      return value.connected ? 0 : 1
     }
     console.log(`mode: ${value.mode}`)
     console.log(`port: ${value.port}`)
+    if (value.owner) {
+      console.log(`daemon pid: ${value.owner.pid}`)
+    }
     console.log(`extension: ${value.connected ? "connected" : "not connected"}`)
     console.log(`paired: ${value.paired ? "yes" : "no"}`)
     if (loadedVersion) {
@@ -177,11 +180,11 @@ export const printStatus = async (json: boolean) => {
     console.log(`extension disk version: ${diskVersion}`)
     if (stale) {
       console.log(
-        `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion} — run tabsmith extension reload or reload at chrome://extensions`,
+        `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion}; run tabsmith extension reload or reload at chrome://extensions`,
       )
     }
     if (value.mode === "unavailable") {
-      console.log("hint: start the service with tabsmith service start (or tabsmith mcp)")
+      console.log("hint: start the daemon with tabsmith service start (or tabsmith daemon)")
     } else if (!value.paired) {
       console.log("hint: run tabsmith pair or click Connect in Tabsmith Browser Bridge")
     } else if (!value.connected) {
@@ -193,14 +196,17 @@ export const printStatus = async (json: boolean) => {
     for (const event of value.events.slice(-6)) {
       console.log(`event: ${event}`)
     }
+    return value.connected ? 0 : 1
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
 }
 
-export const runPair = async () => {
-  const channel = await openChannel()
+export const runPair = async (flags: ParsedArgs["flags"]): Promise<number> => {
+  const channel = await openChannel({ proxyOnly: false, verbose: flags.verbose === true })
   try {
+    const before = await channel.status()
+    const initialGen = before.pairGeneration ?? 0
     const { code, expiresAt } = await channel.pair()
     const seconds = Math.max(0, Math.round((expiresAt - Date.now()) / 1000))
     console.log(`Pairing code: ${code}`)
@@ -209,14 +215,15 @@ export const runPair = async () => {
     )
     for (let i = 0; i < seconds; i += 1) {
       const value = await channel.status()
-      if (value.connected && value.paired) {
+      const currentGen = value.pairGeneration ?? 0
+      if (value.connected && value.paired && currentGen > initialGen) {
         console.log("Paired. The extension is connected.")
-        return
+        return 0
       }
       await Bun.sleep(1000)
     }
-    console.log("Pairing code expired before the extension connected.")
-    process.exitCode = 1
+    console.error("error: pairing code expired before the extension connected")
+    return 1
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
@@ -225,7 +232,6 @@ export const runPair = async () => {
 export const runCopy = async (
   flags: ParsedArgs["flags"],
   tabId: number | undefined,
-  json: boolean,
 ): Promise<number> => {
   const ref = stringFlag(flags, "ref")
   const selector = stringFlag(flags, "selector")
@@ -233,37 +239,47 @@ export const runCopy = async (
     return failCommand("copy needs --ref or --selector")
   }
   const out = stringFlag(flags, "out")
-  if (out !== undefined && out !== "-") {
-    return withTool(json, (state) => browser.copy(state, { tabId, ref, selector, out }))
+  if (out === undefined) {
+    return failCommand("copy needs --out <file> (or explicit --out - for stdout)")
   }
-  const channel = await openChannel()
+  if (out !== "-") {
+    return withTool(flags, (state) => browser.copy(state, { tabId, ref, selector, out }))
+  }
+  const sessionId = sessionFromFlags(flags)
+  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
   try {
-    const fetched = await browser.copyRaw({ channel }, { tabId, ref, selector })
+    const fetched = await browser.copyRaw({ channel, sessionId }, { tabId, ref, selector })
     process.stdout.write(fetched.value)
     return 0
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    console.error(`Cannot copy value: ${message}`)
+    console.error(`error: cannot copy value: ${message}`)
     return 1
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
 }
 
-export const reloadExtension = async (json: boolean): Promise<number> => {
-  const channel = await openChannel()
+export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<number> => {
+  const json = flags.json === true
+  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
   try {
     await channel.request("extension.reload")
+    let sawDrop = false
     let reconnected = false
-    const deadline = Date.now() + 5_000
-    await Bun.sleep(250)
+    const deadline = Date.now() + 6_000
     while (Date.now() < deadline) {
+      await Bun.sleep(150)
       const current = await channel.status()
-      if (current.connected) {
+      if (!current.connected) {
+        sawDrop = true
+      } else if (sawDrop) {
         reconnected = true
         break
       }
-      await Bun.sleep(150)
+    }
+    if (!reconnected) {
+      reconnected = (await channel.status()).connected
     }
     if (json) {
       console.log(JSON.stringify({ ok: true, reconnected }, null, 2))
@@ -280,7 +296,7 @@ export const reloadExtension = async (json: boolean): Promise<number> => {
     if (json) {
       console.log(JSON.stringify({ ok: false, error: message }, null, 2))
     } else {
-      console.error(`Cannot reload the extension: ${message}`)
+      console.error(`error: cannot reload the extension: ${message}`)
     }
     return 1
   } finally {

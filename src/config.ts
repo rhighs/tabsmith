@@ -9,8 +9,6 @@ export const VERSION = pkg.version
 
 export const DEFAULT_PORT = 47389
 
-export const DEFAULT_MCP_PORT = 47390
-
 export const EXTENSION_ID = "moobnapcoklddmjmhbgpmpibpmjfimdd"
 
 export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`
@@ -24,38 +22,9 @@ export function bridgePort(): number {
   return Number.isInteger(port) && port >= 0 && port < 65536 ? port : DEFAULT_PORT
 }
 
-export function mcpPort(): number {
-  const raw = process.env.TABSMITH_MCP_PORT
-  if (raw === undefined) {
-    return DEFAULT_MCP_PORT
-  }
-  const port = Number(raw)
-  return Number.isInteger(port) && port >= 0 && port < 65536 ? port : DEFAULT_MCP_PORT
-}
-
-export function mcpHost(): string {
-  return "127.0.0.1"
-}
-
-export function mcpPath(): string {
-  const raw = process.env.TABSMITH_MCP_PATH
-  if (raw === undefined || !raw.startsWith("/")) {
-    return "/mcp"
-  }
-  return raw
-}
-
-export function defaultCursor(): boolean {
-  const raw = process.env.TABSMITH_CURSOR?.trim().toLowerCase()
-  if (raw === "0" || raw === "false" || raw === "off") {
-    return false
-  }
-  return true
-}
-
-export function keepTabsOnClose(): boolean {
-  const raw = process.env.TABSMITH_KEEP_TABS?.trim().toLowerCase()
-  return raw === "1" || raw === "true" || raw === "yes"
+export function defaultSessionId(): string | undefined {
+  const raw = process.env.TABSMITH_SESSION?.trim()
+  return raw && raw.length > 0 ? raw : undefined
 }
 
 export function dataDir(): string {

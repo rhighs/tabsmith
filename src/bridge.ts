@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto"
+import { handleControlRequest } from "./bridge-control.ts"
 import { handlePairApproval, type PairApproval } from "./bridge-pair.ts"
 import {
   type ExtensionInfo,
-  FORWARDABLE,
   requiredCapability,
   SAFE_RETRY_METHODS,
   STALE_FAILURE,
@@ -43,6 +43,7 @@ export interface Bridge {
   readonly port: number
   readonly connected: boolean
   readonly paired: boolean
+  readonly pairGeneration: number
   readonly extension: ExtensionInfo | undefined
   readonly events: readonly string[]
   start(): Promise<void>
@@ -53,7 +54,10 @@ export interface Bridge {
 
 type SocketData = {
   authed: boolean
+  closed: boolean
+  pairingPending: boolean
   lastSeen: number
+  authTimer?: ReturnType<typeof setTimeout> | undefined
 }
 
 type Pending = {
@@ -66,10 +70,15 @@ type Pending = {
 type SocketApproval = PairApproval<Bun.ServerWebSocket<SocketData>>
 
 const DEFAULT_AUTH_TIMEOUT_MS = 10_000
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+
 const DEFAULT_RECONNECT_WAIT_MS = 3_000
+
 const DEFAULT_HEARTBEAT_MS = 20_000
+
 const DEFAULT_STALE_MS = 60_000
+
 const PAIRING_TTL_MS = 300_000
 
 class SocketDroppedError extends Error {}
@@ -101,11 +110,38 @@ export function createBridge(options: BridgeOptions): Bridge {
   let pairing: PairingCode | undefined
   let extension: ExtensionInfo | undefined
   let authedSocket: Bun.ServerWebSocket<SocketData> | undefined
+  let pairGeneration = 0
+  const sockets = new Set<Bun.ServerWebSocket<SocketData>>()
   const pending = new Map<string, Pending>()
   const approvals = new Map<string, SocketApproval>()
   const readyListeners = new Set<() => void>()
   const events: string[] = []
   let sequence = 0
+
+  const clearAuthTimer = (socket: Bun.ServerWebSocket<SocketData>) => {
+    if (socket.data.authTimer) {
+      clearTimeout(socket.data.authTimer)
+      socket.data.authTimer = undefined
+    }
+  }
+
+  const armAuthTimer = (socket: Bun.ServerWebSocket<SocketData>, ms: number) => {
+    clearAuthTimer(socket)
+    const timer = setTimeout(() => {
+      socket.data.authTimer = undefined
+      if (socket.data.authed || socket.data.closed) {
+        return
+      }
+      if (!token && !socket.data.pairingPending) {
+        record("closed idle unpaired socket")
+        closeSocket(socket, 1000, "idle")
+        return
+      }
+      closeUnauthenticated(socket, "authentication timeout")
+    }, ms)
+    timer.unref?.()
+    socket.data.authTimer = timer
+  }
 
   const notifyReady = () => {
     for (const listener of [...readyListeners]) {
@@ -155,6 +191,7 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const closeSocket = (socket: Bun.ServerWebSocket<SocketData>, code: number, reason: string) => {
+    clearAuthTimer(socket)
     try {
       socket.close(code, reason)
     } catch (error) {
@@ -162,11 +199,13 @@ export function createBridge(options: BridgeOptions): Bridge {
     }
   }
 
-  const send = (socket: Bun.ServerWebSocket<SocketData>, payload: unknown) => {
+  const send = (socket: Bun.ServerWebSocket<SocketData>, payload: unknown): boolean => {
     try {
       socket.send(JSON.stringify(payload))
+      return true
     } catch (error) {
       log(`ignored socket send failure: ${describe(error)}`)
+      return false
     }
   }
 
@@ -196,8 +235,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const acceptSocket = (socket: Bun.ServerWebSocket<SocketData>) => {
+    clearAuthTimer(socket)
     const previous = authedSocket
     socket.data.authed = true
+    socket.data.pairingPending = false
     authedSocket = socket
     if (previous && previous !== socket) {
       extension = undefined
@@ -208,12 +249,17 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const issueToken = async (socket: Bun.ServerWebSocket<SocketData>): Promise<string> => {
-    token = randomBytes(32).toString("hex")
-    await options.onToken?.(token)
+    const nextToken = randomBytes(32).toString("hex")
+    await options.onToken?.(nextToken)
+    token = nextToken
+    pairGeneration += 1
+    if (socket.data.closed) {
+      throw new Error("browser bridge: extension socket closed before pairing completed")
+    }
     acceptSocket(socket)
-    send(socket, { t: "pair-ok", token })
+    send(socket, { t: "pair-ok", token: nextToken })
     record("extension paired")
-    return token
+    return nextToken
   }
 
   const handlePair = async (socket: Bun.ServerWebSocket<SocketData>, code: string) => {
@@ -223,18 +269,26 @@ export function createBridge(options: BridgeOptions): Bridge {
       return
     }
     pairing = undefined
-    await issueToken(socket)
+    try {
+      await issueToken(socket)
+    } catch (error) {
+      record(`pairing persistence failed: ${describe(error)}`)
+      closeSocket(socket, 1011, "pairing failed")
+    }
   }
 
   const handlePairRequest = (socket: Bun.ServerWebSocket<SocketData>) => {
     const id = randomBytes(16).toString("hex")
     const approval = randomBytes(24).toString("hex")
-    approvals.set(id, { socket, token: approval, expiresAt: now() + PAIRING_TTL_MS })
+    const expiresAt = now() + PAIRING_TTL_MS
+    socket.data.pairingPending = true
+    armAuthTimer(socket, PAIRING_TTL_MS)
+    approvals.set(id, { socket, token: approval, expiresAt })
     const port = server?.port ?? options.port
     send(socket, {
       t: "pair-url",
       url: `http://127.0.0.1:${port}/pair/${id}?token=${approval}`,
-      expiresAt: now() + PAIRING_TTL_MS,
+      expiresAt,
     })
     record("pairing approval requested")
   }
@@ -359,25 +413,27 @@ export function createBridge(options: BridgeOptions): Bridge {
         reject(new Error(`browser bridge: ${method} timed out`))
       }, timeoutMs ?? requestTimeoutMs)
       pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, socket })
-      send(socket, { t: "req", id, method, params })
+      if (!send(socket, { t: "req", id, method, params })) {
+        pending.delete(id)
+        clearTimeout(timer)
+        reject(new SocketDroppedError("browser bridge: extension disconnected"))
+      }
     })
   }
 
   const disconnectedMessage = () =>
     token
-      ? "browser bridge: extension not connected — check Chrome is open and click Reconnect in Tabsmith Browser Bridge"
-      : "browser bridge: extension not connected (not paired) — run tabsmith pair or click Connect in Tabsmith Browser Bridge"
+      ? "browser bridge: extension not connected: check Chrome is open and click Reconnect in Tabsmith Browser Bridge"
+      : "browser bridge: extension not connected (not paired): run tabsmith pair or click Connect in Tabsmith Browser Bridge"
 
   const dispatch = async <T>(method: string, params?: unknown, timeoutMs?: number): Promise<T> => {
     const safe = SAFE_RETRY_METHODS.has(method)
     const capability = requiredCapability(method, params)
-    if (!authedSocket) {
+    if (!authedSocket || (capability && extension === undefined)) {
       if (!token) {
         throw new Error(disconnectedMessage())
       }
-      if (safe) {
-        await waitForReconnect(capability)
-      }
+      await waitForReconnect(capability)
       if (!authedSocket) {
         throw new Error(disconnectedMessage())
       }
@@ -390,84 +446,34 @@ export function createBridge(options: BridgeOptions): Bridge {
       }
       if (!safe) {
         throw new Error(
-          `browser bridge: extension disconnected during ${method}; the action may or may not have happened — check page state before retrying`,
+          `browser bridge: extension disconnected during ${method}; the action may or may not have happened, check page state before retrying`,
         )
       }
       const reconnected = await waitForReconnect(capability)
       if (!reconnected || !authedSocket) {
         throw new Error(
-          "browser bridge: extension disconnected — check Chrome is open and click Reconnect in Tabsmith Browser Bridge",
+          "browser bridge: extension disconnected: check Chrome is open and click Reconnect in Tabsmith Browser Bridge",
         )
       }
       return sendOnce<T>(authedSocket, method, params, timeoutMs)
     }
   }
 
-  const json = (payload: unknown, status = 200) => Response.json(payload, { status })
-
-  const handleControl = async (request: Request): Promise<Response> => {
-    const controlToken = options.controlToken
-    if (!controlToken) {
-      return new Response("not found", { status: 404 })
-    }
-    if (request.method !== "POST") {
-      return json({ ok: false, error: "method not allowed" }, 405)
-    }
-    const header = request.headers.get("authorization") ?? ""
-    const presented = header.startsWith("Bearer ") ? header.slice(7) : ""
-    if (!presented || !sameSecret(presented, controlToken)) {
-      return json({ ok: false, error: "unauthorized" }, 401)
-    }
-    if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) {
-      return json({ ok: false, error: "unsupported media type" }, 415)
-    }
-
-    let body: Record<string, unknown>
-    try {
-      const parsed: unknown = await request.json()
-      if (!isRecord(parsed)) {
-        return json({ ok: false, error: "bad request" }, 400)
-      }
-      body = parsed
-    } catch {
-      return json({ ok: false, error: "bad request" }, 400)
-    }
-
-    if (body.op === "status") {
-      return json({
-        ok: true,
-        result: {
-          port: server?.port ?? options.port,
-          connected: authedSocket !== undefined,
-          paired: token !== undefined,
-          ...(extension === undefined ? {} : { extension }),
-          events: events.slice(-6),
-        },
-      })
-    }
-
-    if (body.op === "pair") {
-      return json({ ok: true, result: issuePairing() })
-    }
-
-    if (body.op === "request") {
-      const method = typeof body.method === "string" ? body.method : ""
-      if (!FORWARDABLE.has(method)) {
-        return json({ ok: false, error: `method not allowed: ${method}` }, 400)
-      }
-      const timeoutMs =
-        typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs) && body.timeoutMs > 0
-          ? Math.min(Math.round(body.timeoutMs), 120_000)
-          : undefined
-      try {
-        return json({ ok: true, result: await dispatch(method, body.params, timeoutMs) })
-      } catch (error) {
-        return json({ ok: false, error: describe(error) })
-      }
-    }
-
-    return json({ ok: false, error: "unknown op" }, 400)
-  }
+  const handleControl = (request: Request): Promise<Response> =>
+    handleControlRequest(request, {
+      controlToken: options.controlToken,
+      sameSecret,
+      getStatus: () => ({
+        port: server?.port ?? options.port,
+        connected: authedSocket !== undefined,
+        paired: token !== undefined,
+        pairGeneration,
+        ...(extension === undefined ? {} : { extension }),
+        events: events.slice(-6),
+      }),
+      issuePairing,
+      dispatch,
+    })
 
   return {
     get port() {
@@ -478,6 +484,9 @@ export function createBridge(options: BridgeOptions): Bridge {
     },
     get paired() {
       return token !== undefined
+    },
+    get pairGeneration() {
+      return pairGeneration
     },
     get extension() {
       return extension
@@ -494,6 +503,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         server = Bun.serve<SocketData>({
           hostname: "127.0.0.1",
           port: options.port,
+          idleTimeout: 0,
           fetch(request, srv) {
             const url = new URL(request.url)
             if (url.pathname.startsWith("/pair/")) {
@@ -509,22 +519,26 @@ export function createBridge(options: BridgeOptions): Bridge {
             if (origin !== options.extensionOrigin) {
               return new Response("forbidden", { status: 403 })
             }
-            if (srv.upgrade(request, { data: { authed: false, lastSeen: now() } })) {
+            if (
+              srv.upgrade(request, {
+                data: { authed: false, closed: false, pairingPending: false, lastSeen: now() },
+              })
+            ) {
               return undefined
             }
             return new Response("upgrade failed", { status: 400 })
           },
           websocket: {
             open(socket) {
+              sockets.add(socket)
               record("extension socket opened")
-              setTimeout(() => {
-                if (!socket.data.authed) {
-                  closeUnauthenticated(socket, "authentication timeout")
-                }
-              }, authTimeoutMs)
+              armAuthTimer(socket, authTimeoutMs)
             },
             message: handleMessage,
             close(socket) {
+              socket.data.closed = true
+              clearAuthTimer(socket)
+              sockets.delete(socket)
               record("extension socket closed")
               for (const [id, entry] of approvals) {
                 if (entry.socket === socket) {
@@ -565,11 +579,17 @@ export function createBridge(options: BridgeOptions): Bridge {
         clearInterval(heartbeat)
         heartbeat = undefined
       }
+      for (const socket of sockets) {
+        clearAuthTimer(socket)
+      }
+      sockets.clear()
       approvals.clear()
       failPending(new Error("browser bridge: stopped"))
       const socket = authedSocket
       authedSocket = undefined
       extension = undefined
+      notifyReady()
+      readyListeners.clear()
       if (socket) {
         closeSocket(socket, 1001, "bridge stopped")
       }

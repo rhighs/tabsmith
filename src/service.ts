@@ -1,4 +1,5 @@
-import { existsSync, unlinkSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { APP_ID } from "./config.ts"
@@ -24,7 +25,10 @@ const serviceStderrPath = (): string =>
   path.join(os.homedir(), "Library", "Logs", `${APP_ID}.stderr.log`)
 
 const localBinary = (): string | undefined => {
-  const binary = path.join(os.homedir(), ".local", "bin", APP_ID)
+  const installDir = process.env.TABSMITH_INSTALL_DIR?.trim()
+  const dir =
+    installDir && installDir.length > 0 ? installDir : path.join(os.homedir(), ".local", "bin")
+  const binary = path.join(dir, APP_ID)
   return existsSync(binary) ? binary : undefined
 }
 
@@ -54,10 +58,10 @@ export const servicePlan = (
   program:
     overrides.program ??
     (localBinary() !== undefined
-      ? [String(localBinary()), "mcp"]
+      ? [String(localBinary()), "daemon"]
       : sourceEntry() !== undefined
-        ? [process.execPath, String(sourceEntry()), "mcp"]
-        : [process.execPath, "mcp"]),
+        ? [process.execPath, String(sourceEntry()), "daemon"]
+        : [process.execPath, "daemon"]),
   environment: overrides.environment ?? environment(),
 })
 
@@ -69,11 +73,11 @@ const xmlEscape = (value: string): string =>
     .replaceAll('"', "&quot;")
 
 export const plist = (plan: ServicePlan): string => {
-  const args = plan.program.map((item) => `    <string>${xmlEscape(item)}</string>`).join("\n")
+  const args = plan.program.map((item) => `      <string>${xmlEscape(item)}</string>`).join("\n")
   const env = Object.entries(plan.environment)
     .map(
       ([key, value]) =>
-        `    <string>${xmlEscape(key)}</string>\n    <string>${xmlEscape(value)}</string>`,
+        `      <key>${xmlEscape(key)}</key>\n      <string>${xmlEscape(value)}</string>`,
     )
     .join("\n")
   return `<?xml version="1.0" encoding="UTF-8" ?>
@@ -89,8 +93,7 @@ ${args}
     <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
-${env ? `${env}\n` : ""}
+      <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>${env ? `\n${env}` : ""}
     </dict>
     <key>KeepAlive</key>
     <true/>
@@ -151,6 +154,11 @@ export const readStatus = (plan: ServicePlan): ServiceStatus => {
 
 export const restart = async (plan: ServicePlan): Promise<LaunchResult> => {
   unload(plan)
+  const deadline = Date.now() + 3_000
+  while (Date.now() < deadline && readStatus(plan).loaded) {
+    await Bun.sleep(100)
+  }
+  await Bun.sleep(150)
   let result = load(plan)
   for (let attempt = 1; !result.ok && attempt < 4; attempt += 1) {
     await Bun.sleep(attempt * 300)
@@ -160,16 +168,20 @@ export const restart = async (plan: ServicePlan): Promise<LaunchResult> => {
 }
 
 export const writePlist = (plan: ServicePlan): void => {
-  const file = plan.plistPath
-  if (existsSync(file)) {
-    unlinkSync(file)
-  }
-  Bun.write(file, plist(plan))
+  const dir = path.dirname(plan.plistPath)
+  mkdirSync(dir, { recursive: true })
+  mkdirSync(path.dirname(plan.stdoutPath), { recursive: true })
+  mkdirSync(path.dirname(plan.stderrPath), { recursive: true })
+  const temp = path.join(
+    dir,
+    `.${path.basename(plan.plistPath)}.${randomBytes(6).toString("hex")}.tmp`,
+  )
+  writeFileSync(temp, plist(plan), "utf8")
+  renameSync(temp, plan.plistPath)
 }
 
 export const removePlist = (plan: ServicePlan): void => {
-  const file = plan.plistPath
-  if (existsSync(file)) {
-    unlinkSync(file)
+  if (existsSync(plan.plistPath)) {
+    unlinkSync(plan.plistPath)
   }
 }

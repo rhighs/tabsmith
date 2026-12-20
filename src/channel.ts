@@ -19,6 +19,7 @@ export type ChannelStatus = {
   readonly port: number
   readonly connected: boolean
   readonly paired: boolean
+  readonly pairGeneration?: number
   readonly extension?: ExtensionInfo
   readonly events: readonly string[]
   readonly owner?: { readonly pid: number; readonly location?: string }
@@ -51,6 +52,7 @@ export interface ChannelOptions {
   readonly port: number
   readonly extensionOrigin: string
   readonly stateFile: string
+  readonly proxyOnly?: boolean
   readonly readExtensionToken?: () => Promise<string | undefined>
   readonly onToken?: (token: string) => void | Promise<void>
   readonly location?: string
@@ -58,11 +60,18 @@ export interface ChannelOptions {
   readonly log?: (message: string) => void
 }
 
-const RESOLVE_STEP_MS = 250
+const RESOLVE_STEP_MS = 200
+
 const DEFAULT_RESOLVE_MS = 5_000
+
+const PROXY_RESOLVE_MS = 1_500
+
 const RELOCATE_MS = 1_500
+
 const PROBE_TIMEOUT_MS = 1_500
+
 const REQUEST_TIMEOUT_MS = 15_000
+
 const UNAVAILABLE_RETRY_MS = 10_000
 
 const describe = (error: unknown): string =>
@@ -72,6 +81,9 @@ const toChannelError = (cause: unknown) => new ChannelError({ message: describe(
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object"
+
+const isPreSendConnectError = (message: string): boolean =>
+  /ECONNREFUSED|ConnectionRefused|Unable to connect|connect failed/i.test(message)
 
 const parsePairingCode = (value: unknown): PairingCode => {
   if (!isRecord(value) || typeof value.code !== "string" || typeof value.expiresAt !== "number") {
@@ -98,12 +110,18 @@ const parseExtensionInfo = (value: unknown): ExtensionInfo | undefined => {
   }
 }
 
-class OwnerUnreachable extends Error {}
+class OwnerUnreachable extends Error {
+  readonly beforeSend: boolean
+  constructor(message: string, beforeSend = false) {
+    super(message)
+    this.beforeSend = beforeSend
+  }
+}
 
 type RpcOutcome =
   | { readonly kind: "result"; readonly value: unknown }
   | { readonly kind: "owner-error"; readonly message: string }
-  | { readonly kind: "unreachable"; readonly message: string }
+  | { readonly kind: "unreachable"; readonly message: string; readonly beforeSend: boolean }
 
 const rpc = (record: OwnerRecord, payload: unknown, timeoutMs: number): Promise<RpcOutcome> =>
   fetch(`http://127.0.0.1:${record.port}/rpc`, {
@@ -117,12 +135,22 @@ const rpc = (record: OwnerRecord, payload: unknown, timeoutMs: number): Promise<
         return {
           kind: "unreachable",
           message: "browser bridge: the owner rejected this location's control token",
+          beforeSend: true,
         }
+      }
+      if (response.status === 400 || response.status === 405 || response.status === 415) {
+        const parsed = await response.json().catch(() => undefined)
+        const msg =
+          isRecord(parsed) && typeof parsed.error === "string"
+            ? parsed.error
+            : `browser bridge: owner rejected request (${response.status})`
+        return { kind: "owner-error", message: msg }
       }
       if (!response.ok) {
         return {
           kind: "unreachable",
           message: `browser bridge: the owner responded ${response.status}`,
+          beforeSend: false,
         }
       }
       const parsed: unknown = await response.json()
@@ -135,16 +163,21 @@ const rpc = (record: OwnerRecord, payload: unknown, timeoutMs: number): Promise<
         message: typeof body.error === "string" ? body.error : "browser bridge: owner error",
       }
     },
-    (cause): RpcOutcome => ({
-      kind: "unreachable",
-      message: `browser bridge: owner unreachable (${describe(cause)})`,
-    }),
+    (cause): RpcOutcome => {
+      const detail = describe(cause)
+      return {
+        kind: "unreachable",
+        message: `browser bridge: owner unreachable (${detail})`,
+        beforeSend: isPreSendConnectError(detail),
+      }
+    },
   )
 
 export async function createBrowserChannelService(
   options: ChannelOptions,
 ): Promise<BrowserChannelService> {
-  const resolveMs = options.resolveMs ?? DEFAULT_RESOLVE_MS
+  const proxyOnly = options.proxyOnly === true
+  const resolveMs = options.resolveMs ?? (proxyOnly ? PROXY_RESOLVE_MS : DEFAULT_RESOLVE_MS)
   const controlToken = randomBytes(32).toString("hex")
   const log = options.log ?? (() => {})
 
@@ -154,6 +187,7 @@ export async function createBrowserChannelService(
   let error: string | undefined
   let recovering: Promise<boolean> | undefined
   let unavailableCheckedAt = 0
+  let stopped = false
 
   const ownerInfo = (source: OwnerRecord) => ({
     pid: source.pid,
@@ -161,11 +195,17 @@ export async function createBrowserChannelService(
   })
 
   const becomeOwner = async (): Promise<boolean> => {
+    if (proxyOnly || stopped) {
+      return false
+    }
     if (bridge) {
       mode = "owner"
       return true
     }
     const extensionToken = await options.readExtensionToken?.()
+    if (stopped) {
+      return false
+    }
     const candidate = createBridge({
       port: options.port,
       extensionOrigin: options.extensionOrigin,
@@ -180,6 +220,10 @@ export async function createBrowserChannelService(
       error = describe(cause)
       return false
     }
+    if (stopped) {
+      await candidate.stop().catch(() => undefined)
+      return false
+    }
     bridge = candidate
     mode = "owner"
     record = undefined
@@ -191,17 +235,33 @@ export async function createBrowserChannelService(
       ...(options.location === undefined ? {} : { location: options.location }),
       updatedAt: new Date().toISOString(),
     })
+    if (stopped) {
+      await clearOwnerRecord(options.stateFile, controlToken).catch(() => undefined)
+      await candidate.stop().catch(() => undefined)
+      bridge = undefined
+      mode = "unavailable"
+      return false
+    }
     log(`owning the bridge on 127.0.0.1:${candidate.port}`)
     return true
   }
 
   const adoptOwner = async (): Promise<boolean> => {
+    if (stopped) {
+      return false
+    }
     const found = await readOwnerRecord(options.stateFile)
     if (!found || found.port !== options.port) {
+      if (proxyOnly || error === undefined) {
+        error = `no running bridge daemon on 127.0.0.1:${options.port}`
+      }
       return false
     }
     const outcome = await rpc(found, { op: "status" }, PROBE_TIMEOUT_MS)
     if (outcome.kind !== "result") {
+      if (proxyOnly || error === undefined) {
+        error = outcome.message
+      }
       return false
     }
     record = found
@@ -214,13 +274,20 @@ export async function createBrowserChannelService(
   const settle = async (budgetMs: number): Promise<boolean> => {
     const deadline = Date.now() + budgetMs
     for (;;) {
-      if (await becomeOwner()) {
+      if (stopped) {
+        return false
+      }
+      if (!proxyOnly && (await becomeOwner())) {
         return true
       }
       if (await adoptOwner()) {
         return true
       }
       if (Date.now() >= deadline) {
+        if (!bridge) {
+          record = undefined
+          mode = "unavailable"
+        }
         return false
       }
       await Bun.sleep(RESOLVE_STEP_MS)
@@ -255,7 +322,7 @@ export async function createBrowserChannelService(
     if (outcome.kind === "owner-error") {
       throw new Error(outcome.message)
     }
-    throw new OwnerUnreachable(outcome.message)
+    throw new OwnerUnreachable(outcome.message, outcome.beforeSend)
   }
 
   const performRequest = <T>(method: string, params: unknown, timeoutMs?: number): Promise<T> => {
@@ -266,7 +333,10 @@ export async function createBrowserChannelService(
       return forwardRequest<T>(record, method, params, timeoutMs)
     }
     return Promise.reject(
-      new OwnerUnreachable(error ?? `browser bridge: cannot listen on 127.0.0.1:${options.port}`),
+      new OwnerUnreachable(
+        error ?? `browser bridge: no running daemon on 127.0.0.1:${options.port}`,
+        true,
+      ),
     )
   }
 
@@ -284,6 +354,9 @@ export async function createBrowserChannelService(
     }
   }
 
+  const unavailableHint = (detail: string) =>
+    `browser bridge: service unavailable on 127.0.0.1:${options.port}: start it with tabsmith service start or tabsmith daemon (${detail})`
+
   const request = async <T = unknown>(
     method: string,
     params?: unknown,
@@ -297,23 +370,19 @@ export async function createBrowserChannelService(
         throw cause
       }
       const recovered = await recover(RELOCATE_MS)
-      if (!hadLiveOwner) {
+      if (!hadLiveOwner || cause.beforeSend) {
         if (!recovered) {
-          throw new Error(
-            `browser bridge: service unavailable on 127.0.0.1:${options.port} — start it with tabsmith service start or tabsmith mcp (${cause.message})`,
-          )
+          throw new Error(unavailableHint(cause.message))
         }
         return performRequest<T>(method, params, timeoutMs)
       }
       if (!SAFE_RETRY_METHODS.has(method)) {
         throw new Error(
-          `browser bridge: service connection dropped during ${method}; the action may or may not have happened — check page state before retrying`,
+          `browser bridge: service connection dropped during ${method}; the action may or may not have happened, check page state before retrying`,
         )
       }
       if (!recovered) {
-        throw new Error(
-          `browser bridge: service unavailable on 127.0.0.1:${options.port} — start it with tabsmith service start or tabsmith mcp (${cause.message})`,
-        )
+        throw new Error(unavailableHint(cause.message))
       }
       return performRequest<T>(method, params, timeoutMs)
     }
@@ -326,7 +395,8 @@ export async function createBrowserChannelService(
       }
       if (!record) {
         throw new OwnerUnreachable(
-          error ?? `browser bridge: cannot listen on 127.0.0.1:${options.port}`,
+          error ?? `browser bridge: no running daemon on 127.0.0.1:${options.port}`,
+          true,
         )
       }
       const outcome = await rpc(record, { op: "pair" }, PROBE_TIMEOUT_MS)
@@ -336,7 +406,7 @@ export async function createBrowserChannelService(
       if (outcome.kind === "owner-error") {
         throw new Error(outcome.message)
       }
-      throw new OwnerUnreachable(outcome.message)
+      throw new OwnerUnreachable(outcome.message, outcome.beforeSend)
     }, RELOCATE_MS)
 
   const proxyStatus = async (target: OwnerRecord): Promise<ChannelStatus> => {
@@ -349,6 +419,9 @@ export async function createBrowserChannelService(
         port: target.port,
         connected: value.connected === true,
         paired: value.paired === true,
+        ...(typeof value.pairGeneration === "number"
+          ? { pairGeneration: value.pairGeneration }
+          : {}),
         ...(extension === undefined ? {} : { extension }),
         events: Array.isArray(value.events) ? value.events.map(String) : [],
         owner: ownerInfo(target),
@@ -365,7 +438,7 @@ export async function createBrowserChannelService(
         error: outcome.message,
       }
     }
-    throw new OwnerUnreachable(outcome.message)
+    throw new OwnerUnreachable(outcome.message, outcome.beforeSend)
   }
 
   const status = async (): Promise<ChannelStatus> => {
@@ -375,6 +448,7 @@ export async function createBrowserChannelService(
         port: bridge.port,
         connected: bridge.connected,
         paired: bridge.paired,
+        pairGeneration: bridge.pairGeneration,
         ...(bridge.extension === undefined ? {} : { extension: bridge.extension }),
         events: bridge.events.slice(-6),
         ...(error === undefined ? {} : { error }),
@@ -391,12 +465,11 @@ export async function createBrowserChannelService(
           return status()
         }
         return {
-          mode: "proxy",
-          port: record?.port ?? options.port,
+          mode: "unavailable",
+          port: options.port,
           connected: false,
           paired: false,
           events: [],
-          ...(record ? { owner: ownerInfo(record) } : {}),
           error: cause.message,
         }
       }
@@ -418,6 +491,7 @@ export async function createBrowserChannelService(
   }
 
   const stop = async () => {
+    stopped = true
     if (bridge) {
       const running = bridge
       bridge = undefined
@@ -432,7 +506,7 @@ export async function createBrowserChannelService(
   if (!bridge && !record) {
     unavailableCheckedAt = Date.now()
     if (!error) {
-      error = `browser bridge: cannot listen on 127.0.0.1:${options.port}`
+      error = `browser bridge: cannot reach 127.0.0.1:${options.port}`
     }
     log(`bridge unavailable: ${error}`)
   }

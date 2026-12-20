@@ -1,5 +1,15 @@
 ;(target) => {
-  const REF_PATTERN = /^e\d{1,4}$/
+  const REF_PATTERN = /^e\d{1,5}$/
+  const PLAYWRIGHT_SELECTOR = /:has-text\(|:text\(|:text-is\(|>>|^text=|^role=|^xpath=/i
+  const INTERACTIVE_TAGS = new Set([
+    "a",
+    "button",
+    "input",
+    "select",
+    "textarea",
+    "summary",
+    "label",
+  ])
 
   const unwrapControl = (found, preferInput) => {
     if (!found?.el) {
@@ -9,6 +19,37 @@
       return { el: found.el.control, frames: found.frames }
     }
     return found
+  }
+
+  const assertCssSelector = (selector) => {
+    if (PLAYWRIGHT_SELECTOR.test(selector)) {
+      throw new Error(
+        `Playwright selector syntax is not valid CSS (${selector}); use --target <text> or snapshot --filter instead`,
+      )
+    }
+  }
+
+  const isElementVisible = (el) => {
+    const win = el.ownerDocument?.defaultView || window
+    let cur = el
+    let guard = 0
+    while (cur && cur.nodeType === 1 && guard < 20) {
+      guard += 1
+      if (cur.hasAttribute("inert")) {
+        return false
+      }
+      const st = win.getComputedStyle(cur)
+      if (
+        st.display === "none" ||
+        st.visibility === "hidden" ||
+        st.visibility === "collapse" ||
+        st.opacity === "0"
+      ) {
+        return false
+      }
+      cur = cur.parentElement
+    }
+    return true
   }
 
   const queryDeep = (root, selector, frames = []) => {
@@ -36,10 +77,47 @@
               return hit
             }
           }
-        } catch {}
+        } catch {
+          void 0
+        }
       }
     }
     return null
+  }
+
+  const depthOf = (el) => {
+    let depth = 0
+    let cur = el
+    while (cur?.parentElement && depth < 64) {
+      depth += 1
+      cur = cur.parentElement
+    }
+    return depth
+  }
+
+  const SKIP_TEXT_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"])
+
+  const nodeVisibleText = (node) => {
+    const parts = []
+    const walkText = (cur) => {
+      if (cur.nodeType === 3) {
+        if (cur.nodeValue) {
+          parts.push(cur.nodeValue)
+        }
+        return
+      }
+      if (cur.nodeType !== 1 || SKIP_TEXT_TAGS.has(cur.tagName)) {
+        return
+      }
+      if (cur.hasAttribute("hidden")) {
+        return
+      }
+      for (const child of cur.childNodes) {
+        walkText(child)
+      }
+    }
+    walkText(node)
+    return parts.join(" ").trim()
   }
 
   const findByTextDeep = (root, needle, preferInput, frames = []) => {
@@ -48,39 +126,47 @@
     const walk = (nodeRoot, curFrames) => {
       const nodes = nodeRoot.querySelectorAll ? nodeRoot.querySelectorAll("*") : []
       for (const el of nodes) {
-        if (
-          el.closest &&
-          (el.closest("[data-tabsmith-cursor]") || el.closest("[data-tabsmith-annotate]"))
-        ) {
+        if (el.closest?.("[data-tabsmith-annotate]")) {
           continue
         }
         const rect = el.getBoundingClientRect()
-        if (rect.width >= 4 && rect.height >= 4) {
-          const text = String(
-            el.textContent ||
-              el.getAttribute("aria-label") ||
-              el.getAttribute("placeholder") ||
-              el.getAttribute("title") ||
-              el.getAttribute("name") ||
-              "",
-          )
-            .trim()
-            .split(/\s+/)
-            .join(" ")
-            .toLowerCase()
+        if (rect.width >= 4 && rect.height >= 4 && isElementVisible(el)) {
+          const tag = el.tagName.toLowerCase()
+          const inputType = tag === "input" ? String(el.type || "").toLowerCase() : ""
+          const valueLabel =
+            tag === "input" &&
+            (inputType === "submit" || inputType === "button" || inputType === "reset")
+              ? el.value
+              : ""
+          const rawText =
+            nodeVisibleText(el) ||
+            valueLabel ||
+            el.getAttribute("aria-label") ||
+            el.getAttribute("placeholder") ||
+            el.getAttribute("title") ||
+            el.getAttribute("name") ||
+            ""
+          const text = String(rawText).trim().split(/\s+/).join(" ").toLowerCase()
           if (text && (text === wanted || text.includes(wanted))) {
-            const tag = el.tagName.toLowerCase()
+            const interactiveBonus =
+              INTERACTIVE_TAGS.has(tag) || el.hasAttribute("role") || el.isContentEditable ? 1 : 0
             const inputBonus =
               preferInput &&
-              (tag === "input" || tag === "textarea" || tag === "select" || tag === "label")
+              (tag === "input" ||
+                tag === "textarea" ||
+                tag === "select" ||
+                tag === "label" ||
+                el.isContentEditable)
                 ? 1
                 : 0
             matches.push({
               el,
               frames: curFrames,
               inputBonus,
+              interactiveBonus,
               exact: text === wanted,
               len: text.length,
+              depth: depthOf(el),
             })
           }
         }
@@ -92,7 +178,9 @@
             if (el.contentDocument) {
               walk(el.contentDocument, [...curFrames, el])
             }
-          } catch {}
+          } catch {
+            void 0
+          }
         }
       }
     }
@@ -101,20 +189,36 @@
       return null
     }
     matches.sort(
-      (a, b) => b.inputBonus - a.inputBonus || Number(b.exact) - Number(a.exact) || a.len - b.len,
+      (a, b) =>
+        b.inputBonus - a.inputBonus ||
+        b.interactiveBonus - a.interactiveBonus ||
+        Number(b.exact) - Number(a.exact) ||
+        a.len - b.len ||
+        b.depth - a.depth,
     )
     return unwrapControl({ el: matches[0].el, frames: matches[0].frames }, preferInput)
   }
 
+  const resolveRef = (ref) => {
+    const map = window.__tabsmithRefs
+    if (map instanceof Map) {
+      const cached = map.get(ref)
+      if (cached?.el?.isConnected) {
+        return cached
+      }
+      return null
+    }
+    return queryDeep(document, `[data-tabsmith-ref="${ref}"]`)
+  }
+
+  const looksLikeSelector = (raw) => /[#.[\]>:+~*]/.test(raw)
+
   const preferInput = Boolean(target.preferInput)
   if (typeof target.ref === "string") {
-    const cached = window.__tabsmithRefs?.get(target.ref)
-    if (cached?.el?.isConnected) {
-      return unwrapControl(cached, preferInput)
-    }
-    return unwrapControl(queryDeep(document, `[data-tabsmith-ref="${target.ref}"]`), preferInput)
+    return unwrapControl(resolveRef(target.ref), preferInput)
   }
   if (typeof target.selector === "string") {
+    assertCssSelector(target.selector)
     return unwrapControl(queryDeep(document, target.selector), preferInput)
   }
   if (typeof target.text === "string" && target.text.trim().length > 0) {
@@ -123,20 +227,22 @@
   if (typeof target.smart === "string" && target.smart.trim().length > 0) {
     const raw = target.smart.trim()
     if (REF_PATTERN.test(raw)) {
-      const cached = window.__tabsmithRefs?.get(raw)
-      if (cached?.el?.isConnected) {
-        return unwrapControl(cached, preferInput)
-      }
-      const byRef = queryDeep(document, `[data-tabsmith-ref="${raw}"]`)
-      if (byRef) {
-        return unwrapControl(byRef, preferInput)
+      return unwrapControl(resolveRef(raw), preferInput)
+    }
+    if (looksLikeSelector(raw)) {
+      assertCssSelector(raw)
+      const bySelector = queryDeep(document, raw)
+      if (bySelector) {
+        return unwrapControl(bySelector, preferInput)
       }
     }
-    const bySelector = queryDeep(document, raw)
-    if (bySelector) {
-      return unwrapControl(bySelector, preferInput)
+    const byText = findByTextDeep(document, raw, preferInput)
+    if (byText) {
+      return byText
     }
-    return findByTextDeep(document, raw, preferInput)
+    if (!looksLikeSelector(raw)) {
+      return unwrapControl(queryDeep(document, raw), preferInput)
+    }
   }
   return null
 }

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-bun install
+bun install --frozen-lockfile
 bun run build
 
 bin="$HOME/.local/bin"
