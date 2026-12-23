@@ -35,6 +35,7 @@ import {
   evalAction,
   observeTab,
 } from "./observe.js"
+import { deriveActionBadge } from "./popup-state.js"
 import {
   isSameDocumentNavigation,
   settlePage,
@@ -49,6 +50,7 @@ import {
   closeTabs,
   ensureGroup,
   getOwnershipSets,
+  listAgentTabs,
   normalizeUrl,
   openTabs,
   resolveTab,
@@ -57,6 +59,9 @@ import {
 import { readConsole, readNetwork, readNetworkBody } from "./telemetry.js"
 
 const RECONNECT_ALARM = "tabsmith-browser-reconnect"
+let inFlightCommands = 0
+let lastActivityAt = null
+let badgeSyncPending = false
 
 async function navigateTab(tab, params) {
   const navAction =
@@ -209,7 +214,43 @@ async function withResolvedTab(params, fn) {
   return withTabLock(tab.id, () => fn(tab))
 }
 
-const bridge = createBridgeClient(async (method, params) => {
+async function syncActionBadge() {
+  if (!chrome.action || badgeSyncPending) {
+    return
+  }
+  badgeSyncPending = true
+  try {
+    const agentTabs = await listAgentTabs(attached)
+    const badge = deriveActionBadge(bridge.getStatus(), agentTabs.length)
+    await Promise.all([
+      chrome.action.setBadgeText({ text: badge.text }),
+      chrome.action.setBadgeBackgroundColor({ color: badge.background }),
+      chrome.action.setBadgeTextColor?.({ color: badge.color }),
+      chrome.action.setTitle({ title: badge.title }),
+    ])
+  } catch {
+    return
+  } finally {
+    badgeSyncPending = false
+  }
+}
+
+async function buildPopupStatus() {
+  const manifest = chrome.runtime.getManifest()
+  const agentTabs = await listAgentTabs(attached)
+  const current = bridge.getStatus()
+  return {
+    ...current,
+    diskVersion: current.diskVersion ?? null,
+    version: manifest.version_name ?? manifest.version,
+    agentTabs,
+    attachedCount: attached.size,
+    activeCommands: inFlightCommands,
+    lastActivityAt,
+  }
+}
+
+async function dispatchBridgeMethod(method, params) {
   switch (method) {
     case "status":
       if (typeof params?.idleDetachMs === "number") {
@@ -326,7 +367,31 @@ const bridge = createBridgeClient(async (method, params) => {
     default:
       throw new Error(`unknown method: ${method}`)
   }
-})
+}
+
+const bridge = createBridgeClient(
+  async (method, params) => {
+    const isActivity = method !== "status"
+    if (isActivity) {
+      inFlightCommands += 1
+      lastActivityAt = Date.now()
+    }
+    try {
+      return await dispatchBridgeMethod(method, params)
+    } finally {
+      if (isActivity) {
+        inFlightCommands = Math.max(0, inFlightCommands - 1)
+        lastActivityAt = Date.now()
+        void syncActionBadge()
+      }
+    }
+  },
+  {
+    onStatusChange: () => {
+      void syncActionBadge()
+    },
+  },
+)
 
 chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 })
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -337,6 +402,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 })
 chrome.runtime.onStartup.addListener(() => void bridge.connect())
 chrome.runtime.onInstalled.addListener(() => void bridge.connect())
+chrome.tabs.onRemoved.addListener(() => void syncActionBadge())
+chrome.tabs.onCreated.addListener(() => void syncActionBadge())
 
 const replyError = (sendResponse) => (error) =>
   sendResponse({
@@ -350,11 +417,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   switch (message.type) {
     case "status":
-      if (!bridge.hasSocket()) {
-        void bridge.connect()
-      }
-      sendResponse(bridge.getStatus())
-      return false
+      ;(!bridge.hasSocket() ? bridge.connect() : Promise.resolve())
+        .then(() => buildPopupStatus())
+        .then((payload) => sendResponse(payload))
+        .catch(() => sendResponse(bridge.getStatus()))
+      return true
     case "pair":
       bridge
         .pair(message.code)
@@ -379,35 +446,63 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true
     case "disconnect":
       bridge
-        .setPaused(true)
+        .setPaused(true, "user")
         .then(() => {
           bridge.closeCurrentSocket()
           return detachAllTabs()
         })
         .then((detached) => {
-          bridge.publish({ connected: false, phase: "disconnected", error: null })
+          bridge.publish({ connected: false, paused: true, phase: "paused", error: null })
           sendResponse({ ok: true, detached })
+        })
+        .catch(replyError(sendResponse))
+      return true
+    case "focus-tab":
+      resolveTab(Number(message.tabId))
+        .then((tab) => activateTab(tab))
+        .then(() => sendResponse({ ok: true }))
+        .catch(replyError(sendResponse))
+      return true
+    case "close-tab":
+      closeTabs({ tabId: Number(message.tabId) })
+        .then((outcome) => {
+          void syncActionBadge()
+          sendResponse({ ok: true, closed: outcome.closed.length })
         })
         .catch(replyError(sendResponse))
       return true
     case "close-agent-tabs":
       closeAllAgentTabs()
-        .then((closed) => sendResponse({ ok: true, closed: closed.length }))
+        .then((closed) => {
+          void syncActionBadge()
+          sendResponse({ ok: true, closed: closed.length })
+        })
         .catch(replyError(sendResponse))
       return true
     case "forget":
       bridge
-        .setPaused(true)
+        .setPaused(true, "user")
         .then(() => {
           bridge.closeCurrentSocket()
           return Promise.all([detachAllTabs(), chrome.storage.local.remove("token")])
         })
         .then(() => {
-          bridge.publish({ paired: false, connected: false, phase: "unpaired" })
+          bridge.publish({
+            paired: false,
+            connected: false,
+            paused: true,
+            phase: "unpaired",
+            diskVersion: null,
+            error: null,
+          })
           sendResponse({ ok: true })
         })
         .catch(replyError(sendResponse))
       return true
+    case "reload-extension":
+      sendResponse({ ok: true, reloading: true })
+      setTimeout(() => chrome.runtime.reload(), 50)
+      return false
     default:
       return false
   }
@@ -415,3 +510,4 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 void bridge.connect()
 void sweepIdleAttachments()
+void syncActionBadge()

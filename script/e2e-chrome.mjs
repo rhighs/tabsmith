@@ -568,6 +568,55 @@ try {
     )
   }
 
+  const readPopupDom = async () => {
+    const res = await cdp.send(
+      "Runtime.evaluate",
+      {
+        expression: `(() => {
+          const byId = (id) => document.getElementById(id)
+          const tabs = [...document.querySelectorAll("#tabs-list .tab-row")].map((row) => ({
+            title: row.querySelector(".tab-name")?.textContent ?? "",
+            host: row.querySelector(".tab-host")?.textContent ?? "",
+            session: row.querySelector(".tab-session")?.textContent ?? "",
+          }))
+          return {
+            badge: byId("badge-label")?.textContent ?? "",
+            tone: byId("badge")?.dataset?.tone ?? "",
+            primaryHidden: byId("primary-action")?.hidden ?? true,
+            primaryText: byId("primary-action")?.textContent ?? "",
+            secondaryHidden: byId("secondary-action")?.hidden ?? true,
+            secondaryText: byId("secondary-action")?.textContent ?? "",
+            codeHidden: byId("code-section")?.hidden ?? true,
+            unpairHidden: byId("unpair-area")?.hidden ?? true,
+            tabsHidden: byId("tabs-card")?.hidden ?? true,
+            tabsCount: byId("tabs-count")?.textContent ?? "",
+            closeAllHidden: byId("close-all-tabs")?.hidden ?? true,
+            tabs,
+          }
+        })()`,
+        returnByValue: true,
+      },
+      sessionId,
+    )
+    return res.result?.value
+  }
+
+  await waitFor(
+    async () => {
+      const dom = await readPopupDom()
+      return (
+        dom &&
+        dom.badge === "Not paired" &&
+        !dom.primaryHidden &&
+        dom.primaryText === "Connect to Tabsmith" &&
+        !dom.codeHidden &&
+        dom.unpairHidden
+      )
+    },
+    { label: "popup unpaired DOM state" },
+  )
+  log("popup unpaired DOM state ok")
+
   const response = await cdp.send(
     "Runtime.evaluate",
     {
@@ -610,6 +659,24 @@ try {
   })
   log("bridge reports paired + connected")
 
+  await waitFor(
+    async () => {
+      const dom = await readPopupDom()
+      return (
+        dom &&
+        (dom.badge === "Connected" || dom.badge === "Running") &&
+        dom.primaryHidden &&
+        !dom.secondaryHidden &&
+        dom.secondaryText === "Disconnect" &&
+        dom.codeHidden &&
+        !dom.unpairHidden &&
+        !dom.tabsHidden
+      )
+    },
+    { label: "popup connected DOM state" },
+  )
+  log("popup connected DOM state ok")
+
   const status = await bridge.request("status")
   log("extension status:", JSON.stringify(status))
 
@@ -618,6 +685,20 @@ try {
   if (typeof tab.groupId !== "number") {
     throw new Error(`tab was not grouped (groupId=${tab.groupId})`)
   }
+
+  await waitFor(
+    async () => {
+      const dom = await readPopupDom()
+      return (
+        dom &&
+        Number(dom.tabsCount) >= 1 &&
+        !dom.closeAllHidden &&
+        dom.tabs.some((item) => item.host === "example.com")
+      )
+    },
+    { label: "popup agent tab list DOM state" },
+  )
+  log("popup agent tab list DOM state ok")
 
   const snapshot = await bridge.request("page.snapshot", { tabId: tab.id })
   log(`snapshot: ${snapshot.elements.length} element(s)`)
@@ -1263,6 +1344,46 @@ try {
     throw new Error("reconnected extension did not report versionName")
   }
   log(`service restart recovery without re-pairing ok (version ${recoveredVersion})`)
+
+  await cdp.send(
+    "Runtime.evaluate",
+    { expression: `document.getElementById("secondary-action")?.click()`, returnByValue: true },
+    sessionId,
+  )
+  await waitFor(
+    async () => {
+      const dom = await readPopupDom()
+      return (
+        dom &&
+        dom.badge === "Paused" &&
+        !dom.primaryHidden &&
+        dom.primaryText === "Reconnect" &&
+        dom.codeHidden &&
+        !dom.unpairHidden
+      )
+    },
+    { label: "popup paused DOM state after Disconnect" },
+  )
+  await cdp.send(
+    "Runtime.evaluate",
+    { expression: `document.getElementById("primary-action")?.click()`, returnByValue: true },
+    sessionId,
+  )
+  await waitFor(
+    async () => {
+      const dom = await readPopupDom()
+      return (
+        bridge.connected &&
+        dom &&
+        (dom.badge === "Connected" || dom.badge === "Running") &&
+        dom.primaryHidden &&
+        !dom.secondaryHidden &&
+        dom.secondaryText === "Disconnect"
+      )
+    },
+    { label: "popup reconnected DOM state after Reconnect" },
+  )
+  log("popup Disconnect -> Paused -> Reconnect DOM transitions ok")
 
   console.log("\nE2E OK")
 } finally {

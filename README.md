@@ -67,7 +67,7 @@ Install and set up Tabsmith so you can drive my signed-in Chrome browser locally
 - **DevTools-grade diagnostics:** Buffers console logs (with object previews and browser `Log.enable` entries) and network requests with on-demand `--body <requestId>` inspection, plus DPR-aware, annotated, cropped, or full-page screenshots.
 - **Local-only security and secret redaction:** Binds the bridge (`127.0.0.1:47389`) to loopback only, pins the extension origin, stores tokens and `copy` outputs with mode `0600`, redacts provider tokens and URL secrets without mangling git SHAs, and allowlists local upload paths via `realpath`.
 
-Any process running as your OS user can reach `127.0.0.1:47389` and read `~/.local/share/tabsmith`. Connect only a Chrome profile you are willing to expose to local agents, and use **Disconnect**, **Close agent tabs**, or **Forget** in the extension popup at any time. See [docs/security.md](docs/security.md).
+Any process running as your OS user can reach `127.0.0.1:47389` and read `~/.local/share/tabsmith`. Connect only a Chrome profile you are willing to expose to local agents, and use **Disconnect**, **Close all** (agent tabs), or **Unpair** in the extension popup at any time. See [docs/security.md](docs/security.md).
 
 ## Quickstart
 

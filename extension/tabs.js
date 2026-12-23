@@ -212,6 +212,55 @@ export async function getOwnershipSets(sessionId) {
   return { agent: new Set(agentTabs), owned }
 }
 
+export async function listAgentTabs(attachedSet) {
+  await ensureHydrated()
+  const [allTabs, groups] = await Promise.all([
+    chrome.tabs.query({}).catch(() => []),
+    chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []),
+  ])
+  const groupIds = new Set(groups.map((group) => group.id))
+  const tabSession = new Map()
+  for (const [sid, set] of sessionTabs) {
+    for (const id of set) {
+      if (!tabSession.has(id)) {
+        tabSession.set(id, sid)
+      }
+    }
+  }
+  const liveIds = new Set()
+  const items = []
+  for (const tab of allTabs) {
+    if (typeof tab.id !== "number") {
+      continue
+    }
+    liveIds.add(tab.id)
+    if (agentTabs.has(tab.id) || groupIds.has(tab.groupId)) {
+      items.push({
+        id: tab.id,
+        windowId: tab.windowId,
+        title: tab.title || tab.url || "Untitled tab",
+        url: tab.url || "",
+        active: tab.active === true,
+        attached: Boolean(attachedSet?.has(tab.id)),
+        sessionId: tabSession.get(tab.id) ?? null,
+        keepOpen: keepOpenTabs.has(tab.id),
+      })
+    }
+  }
+  let pruned = false
+  for (const id of [...agentTabs]) {
+    if (!liveIds.has(id)) {
+      agentTabs.delete(id)
+      keepOpenTabs.delete(id)
+      pruned = true
+    }
+  }
+  if (pruned) {
+    await persistState()
+  }
+  return items
+}
+
 async function liveTabsForSession(sessionId) {
   await ensureHydrated()
   const set = sessionTabs.get(sessionId)

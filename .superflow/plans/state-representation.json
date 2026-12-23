@@ -1,0 +1,111 @@
+{
+  "title": "Tabsmith State Representation and UX Overhaul",
+  "board": "tabsmith",
+  "missions": [
+    {
+      "ref": "MIS-TS-STATE",
+      "title": "Honest, scannable, state-driven UX across Tabsmith popup, pair page, toolbar badge, and CLI",
+      "cards": ["TS-101", "TS-102", "TS-103", "TS-104", "TS-105"]
+    }
+  ],
+  "cards": [
+    {
+      "id": "TS-101",
+      "squad": "EXT",
+      "title": "Persist pauseReason across MV3 restarts, expose session/keepOpen tab metadata, and propagate diskVersion",
+      "why": "MV3 service worker restarts currently forget whether a profile was replaced or auth-failed and show Paused instead; agent tabs hide session ownership; and the extension cannot detect stale on-disk builds.",
+      "scope": [
+        "extension/bridge-ws.js",
+        "extension/tabs.js",
+        "extension/background.js",
+        "src/bridge.ts",
+        "test/bridge.test.ts"
+      ],
+      "done": [
+        "chrome.storage.local persists pauseReason ('user' | 'replaced' | 'auth-fail') and authError alongside paused, restoring replaced and auth-error phases accurately after service worker restart",
+        "listAgentTabs exposes sessionId (when owned by a named session) and keepOpen boolean for each live agent tab",
+        "bridge auth-ok and pair-ok payloads include diskVersion so the extension knows when the on-disk build differs from the loaded manifest version",
+        "background.js supports a reload-extension popup message and includes diskVersion in status",
+        "bun run check passes including new unit tests in test/bridge.test.ts"
+      ],
+      "after": []
+    },
+    {
+      "id": "TS-102",
+      "squad": "EXT",
+      "title": "Upgrade popup state representation with session pills, stale-build reload banner, optimistic feedback, and keyboard polish",
+      "why": "Parallel agent sessions, stale extension builds, and keyboard/accessibility interactions need clear, calm, zero-fluff visual representation in both light and dark modes.",
+      "scope": [
+        "extension/popup-state.js",
+        "extension/popup-state.d.ts",
+        "extension/popup.html",
+        "extension/popup.js",
+        "test/popup-state.test.ts"
+      ],
+      "done": [
+        "Agent tab rows display a compact mono session badge when sessionId is set and a subtle pin/keep-open cue when keepOpen is true",
+        "When diskVersion differs from loaded version while connected, popup renders a calm caution banner with a one-click Reload button",
+        "Escape cancels inline Unpair confirmation, opening Use a pairing code focuses the 6-digit input, and in-flight buttons show clear pending labels",
+        "All 8+ states and new stale/session states are covered by unit tests in test/popup-state.test.ts",
+        "bun run check passes"
+      ],
+      "after": ["TS-101"]
+    },
+    {
+      "id": "TS-103",
+      "squad": "SURFACE",
+      "title": "Align the local Pair Approval page with semantic states and endpoint visibility",
+      "why": "All four pair-page outcomes previously shared the same cobalt eyebrow pill and hid the local bridge address, blurring pending approval, success, denial, and expiration.",
+      "scope": ["src/bridge-pair.ts", "test/bridge-pair.test.ts"],
+      "done": [
+        "Approval page uses distinct semantic eyebrow badges and surfaces for pending (cobalt), connected (green), denied (neutral), and expired (amber/caution)",
+        "Pending approval page clearly shows the local host/port being authorized",
+        "test/bridge-pair.test.ts tests GET approval, POST allow, POST deny, expired link (410), and invalid token (403)",
+        "bun run check passes"
+      ],
+      "after": []
+    },
+    {
+      "id": "TS-104",
+      "squad": "SURFACE",
+      "title": "Fix misleading CLI state reporting in doctor and status when daemon is unreachable",
+      "why": "When the local daemon is stopped, tabsmith doctor falsely reports extension as not paired and tabsmith status prints paired: no, misleading users into re-pairing instead of starting the daemon.",
+      "scope": ["src/cli-doctor.ts", "src/cli-commands.ts", "test/cli-state.test.ts"],
+      "done": [
+        "When channel status mode is unavailable, tabsmith doctor reports extension check as skipped/waiting on daemon instead of falsely saying not paired",
+        "When channel status mode is unavailable, tabsmith status omits misleading paired: no and reports extension: unknown (daemon not running)",
+        "Pure formatting/evaluation helpers are unit-tested in test/cli-state.test.ts across unavailable, unpaired, disconnected, stale, and connected states",
+        "bun run check passes"
+      ],
+      "after": []
+    },
+    {
+      "id": "TS-105",
+      "squad": "VERIFY",
+      "title": "Add real-Chrome popup E2E assertions, audit light and dark visual states, and reinstall locally",
+      "why": "State-representation regressions happen silently when only unit tests run; real-Chrome DOM verification and pixel inspection across light and dark modes prove every state works end to end.",
+      "scope": ["script/e2e-chrome.mjs", "README.md", "docs/security.md"],
+      "done": [
+        "script/e2e-chrome.mjs verifies popup DOM state transitions in real Chrome (Not paired -> Connected -> agent tab listed -> Paused on Disconnect -> Connected on Reconnect)",
+        "bun run check and bun run e2e:chrome both pass",
+        "Light and dark mode visual renders of popup states are inspected with zero layout/contrast/truncation issues",
+        "Local install rebuilt via ./scripts/install.sh, launchd daemon restarted, extension reloaded, and tabsmith doctor passes"
+      ],
+      "after": ["TS-101", "TS-102", "TS-103", "TS-104"]
+    }
+  ],
+  "docs": [
+    {
+      "kind": "readme-and-security-sync",
+      "title": "Keep README.md and docs/security.md aligned with popup Unpair and Close all controls",
+      "for": ["TS-102", "TS-105"]
+    }
+  ],
+  "left_out": [
+    {
+      "card": "new: Custom bridge port editor in popup UI",
+      "to": "backlog",
+      "why": "Adding interactive port configuration without user demand violates smallest-complete-solution; the footer already surfaces the active port."
+    }
+  ]
+}

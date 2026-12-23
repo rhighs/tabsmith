@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
 import { isStaleExtension } from "./bridge.ts"
+import type { ChannelStatus } from "./channel.ts"
 import { openChannel } from "./cli-commands.ts"
 import {
   diskExtensionVersion,
@@ -13,10 +14,54 @@ import {
 } from "./config.ts"
 import { readStatus, servicePlan } from "./service.ts"
 
-type CheckItem = {
+export type CheckItem = {
   readonly name: string
   readonly ok: boolean
+  readonly skipped?: boolean
   readonly detail: string
+}
+
+export const doctorChannelChecks = (status: ChannelStatus, diskVersion: string): CheckItem[] => {
+  if (status.mode === "unavailable") {
+    return [
+      {
+        name: "daemon",
+        ok: false,
+        detail: `bridge daemon not running on 127.0.0.1:${status.port}; run tabsmith service start or tabsmith daemon`,
+      },
+      {
+        name: "extension",
+        ok: false,
+        skipped: true,
+        detail: "unavailable (daemon not running)",
+      },
+    ]
+  }
+  const loadedVersion = status.extension?.versionName ?? status.extension?.version
+  const staleExt = status.connected && isStaleExtension(status.extension, diskVersion)
+  return [
+    {
+      name: "daemon",
+      ok: true,
+      detail: `reachable on 127.0.0.1:${status.port}${status.owner ? ` (pid ${status.owner.pid})` : ""}`,
+    },
+    {
+      name: "extension",
+      ok: status.connected && status.paired && !staleExt,
+      detail: !status.paired
+        ? "not paired; run tabsmith pair or click Connect in Chrome"
+        : !status.connected
+          ? "paired but not connected; open Chrome and click Reconnect in Tabsmith Browser Bridge"
+          : staleExt
+            ? `stale loaded extension (${loadedVersion ?? "unknown"} != ${diskVersion}); run tabsmith extension reload`
+            : `connected (v${loadedVersion ?? diskVersion})`,
+    },
+  ]
+}
+
+export const formatCheckItem = (item: CheckItem): string => {
+  const label = item.skipped === true ? "SKIP" : item.ok ? "ok" : "FAIL"
+  return `${label} ${item.name}: ${item.detail}`
 }
 
 const newestSrcMtime = (root: string): number => {
@@ -90,28 +135,7 @@ export const runDoctor = async (json: boolean): Promise<number> => {
   const channel = await openChannel({ proxyOnly: true, verbose: false })
   try {
     const status = await channel.status()
-    const diskVersion = diskExtensionVersion()
-    const loadedVersion = status.extension?.versionName ?? status.extension?.version
-    const staleExt = status.connected && isStaleExtension(status.extension, diskVersion)
-    checks.push({
-      name: "daemon",
-      ok: status.mode === "proxy" || status.mode === "owner",
-      detail:
-        status.mode === "unavailable"
-          ? `bridge daemon not running on 127.0.0.1:${status.port}; run tabsmith service start or tabsmith daemon`
-          : `reachable on 127.0.0.1:${status.port}${status.owner ? ` (pid ${status.owner.pid})` : ""}`,
-    })
-    checks.push({
-      name: "extension",
-      ok: status.connected && status.paired && !staleExt,
-      detail: !status.paired
-        ? "not paired; run tabsmith pair or click Connect in Chrome"
-        : !status.connected
-          ? "paired but not connected; open Chrome and click Reconnect in Tabsmith Browser Bridge"
-          : staleExt
-            ? `stale loaded extension (${loadedVersion ?? "unknown"} != ${diskVersion}); run tabsmith extension reload`
-            : `connected (v${loadedVersion ?? diskVersion})`,
-    })
+    checks.push(...doctorChannelChecks(status, diskExtensionVersion()))
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
@@ -128,7 +152,7 @@ export const runDoctor = async (json: boolean): Promise<number> => {
     return ok ? 0 : 1
   }
   for (const item of checks) {
-    console.log(`${item.ok ? "ok" : "FAIL"} ${item.name}: ${item.detail}`)
+    console.log(formatCheckItem(item))
   }
   return ok ? 0 : 1
 }

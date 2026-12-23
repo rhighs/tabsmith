@@ -18,7 +18,7 @@ const tmp = await mkdtemp(path.join(os.tmpdir(), "tabsmith-pack-"))
 try {
   await cp(src, tmp, {
     recursive: true,
-    filter: (p) => path.basename(p) !== ".DS_Store" && !p.endsWith(".pem"),
+    filter: (p) => path.basename(p) !== ".DS_Store" && !p.endsWith(".pem") && !p.endsWith(".d.ts"),
   })
   await writeFile(path.join(tmp, "manifest.json"), `${JSON.stringify(store, null, 2)}\n`)
   await mkdir(path.dirname(out), { recursive: true })

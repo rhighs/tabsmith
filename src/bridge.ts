@@ -8,6 +8,7 @@ import {
   STALE_FAILURE,
   staleExtensionError,
 } from "./bridge-protocol.ts"
+import { diskExtensionVersion } from "./config.ts"
 
 export {
   EXTENSION_CAPABILITIES,
@@ -29,6 +30,7 @@ export interface BridgeOptions {
   readonly token?: string
   readonly onToken?: (token: string) => void | Promise<void>
   readonly controlToken?: string
+  readonly diskVersion?: string
   readonly onEvent?: (event: BridgeEvent) => void
   readonly authTimeoutMs?: number
   readonly requestTimeoutMs?: number
@@ -103,6 +105,7 @@ export function createBridge(options: BridgeOptions): Bridge {
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS
   const log = options.log ?? (() => {})
+  const resolveDiskVersion = (): string => options.diskVersion ?? diskExtensionVersion()
 
   let token = options.token
   let server: Bun.Server<SocketData> | undefined
@@ -257,7 +260,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       throw new Error("browser bridge: extension socket closed before pairing completed")
     }
     acceptSocket(socket)
-    send(socket, { t: "pair-ok", token: nextToken })
+    send(socket, { t: "pair-ok", token: nextToken, diskVersion: resolveDiskVersion() })
     record("extension paired")
     return nextToken
   }
@@ -299,7 +302,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       return
     }
     acceptSocket(socket)
-    send(socket, { t: "auth-ok" })
+    send(socket, { t: "auth-ok", diskVersion: resolveDiskVersion() })
     record("extension authenticated")
   }
 

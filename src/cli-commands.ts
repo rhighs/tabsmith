@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
 import { isStaleExtension } from "./bridge.ts"
-import type { PromiseBrowserChannel } from "./channel.ts"
+import type { ChannelStatus, PromiseBrowserChannel } from "./channel.ts"
 import { type ParsedArgs, stringFlag } from "./cli-args.ts"
 import { defaultSessionId, diskExtensionVersion } from "./config.ts"
 import { createBridgeChannel } from "./runtime.ts"
@@ -144,6 +144,47 @@ export const withObservedTool = async (
   }
 }
 
+export const formatStatusLines = (value: ChannelStatus, diskVersion: string): string[] => {
+  const loadedVersion = value.extension?.versionName ?? value.extension?.version
+  const stale =
+    value.mode !== "unavailable" &&
+    value.connected &&
+    isStaleExtension(value.extension, diskVersion)
+  const lines: string[] = [`mode: ${value.mode}`, `port: ${value.port}`]
+  if (value.owner) {
+    lines.push(`daemon pid: ${value.owner.pid}`)
+  }
+  if (value.mode === "unavailable") {
+    lines.push("extension: unknown (daemon not running)")
+  } else {
+    lines.push(`extension: ${value.connected ? "connected" : "not connected"}`)
+    lines.push(`paired: ${value.paired ? "yes" : "no"}`)
+  }
+  if (loadedVersion) {
+    lines.push(`extension loaded version: ${loadedVersion}`)
+  }
+  lines.push(`extension disk version: ${diskVersion}`)
+  if (stale) {
+    lines.push(
+      `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion}; run tabsmith extension reload or reload at chrome://extensions`,
+    )
+  }
+  if (value.mode === "unavailable") {
+    lines.push("hint: start the daemon with tabsmith service start (or tabsmith daemon)")
+  } else if (!value.paired) {
+    lines.push("hint: run tabsmith pair or click Connect in Tabsmith Browser Bridge")
+  } else if (!value.connected) {
+    lines.push("hint: check Chrome is open and click Reconnect in Tabsmith Browser Bridge")
+  }
+  if (value.error) {
+    lines.push(`error: ${value.error}`)
+  }
+  for (const event of value.events.slice(-6)) {
+    lines.push(`event: ${event}`)
+  }
+  return lines
+}
+
 export const printStatus = async (flags: ParsedArgs["flags"]): Promise<number> => {
   const json = flags.json === true
   const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
@@ -151,7 +192,10 @@ export const printStatus = async (flags: ParsedArgs["flags"]): Promise<number> =
     const value = await channel.status()
     const diskVersion = diskExtensionVersion()
     const loadedVersion = value.extension?.versionName ?? value.extension?.version
-    const stale = value.connected && isStaleExtension(value.extension, diskVersion)
+    const stale =
+      value.mode !== "unavailable" &&
+      value.connected &&
+      isStaleExtension(value.extension, diskVersion)
     if (json) {
       console.log(
         JSON.stringify(
@@ -167,34 +211,8 @@ export const printStatus = async (flags: ParsedArgs["flags"]): Promise<number> =
       )
       return value.connected ? 0 : 1
     }
-    console.log(`mode: ${value.mode}`)
-    console.log(`port: ${value.port}`)
-    if (value.owner) {
-      console.log(`daemon pid: ${value.owner.pid}`)
-    }
-    console.log(`extension: ${value.connected ? "connected" : "not connected"}`)
-    console.log(`paired: ${value.paired ? "yes" : "no"}`)
-    if (loadedVersion) {
-      console.log(`extension loaded version: ${loadedVersion}`)
-    }
-    console.log(`extension disk version: ${diskVersion}`)
-    if (stale) {
-      console.log(
-        `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion}; run tabsmith extension reload or reload at chrome://extensions`,
-      )
-    }
-    if (value.mode === "unavailable") {
-      console.log("hint: start the daemon with tabsmith service start (or tabsmith daemon)")
-    } else if (!value.paired) {
-      console.log("hint: run tabsmith pair or click Connect in Tabsmith Browser Bridge")
-    } else if (!value.connected) {
-      console.log("hint: check Chrome is open and click Reconnect in Tabsmith Browser Bridge")
-    }
-    if (value.error) {
-      console.log(`error: ${value.error}`)
-    }
-    for (const event of value.events.slice(-6)) {
-      console.log(`event: ${event}`)
+    for (const line of formatStatusLines(value, diskVersion)) {
+      console.log(line)
     }
     return value.connected ? 0 : 1
   } finally {

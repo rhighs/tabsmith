@@ -33,8 +33,9 @@ over the port or stealing ownership.
   against `TABSMITH_UPLOAD_DIRS` (defaulting to `~/.local/share/tabsmith/uploads`,
   `~/Downloads`, and the current working directory when not `/` or `$HOME`).
 - The extension popup has **Disconnect** (pauses reconnect and detaches all
-  debugger sessions), **Close agent tabs**, and **Forget** (clears pairing token
-  and detaches all tabs).
+  debugger sessions), per-tab and **Close all** controls for agent tabs, and
+  **Unpair** (with inline confirmation; clears pairing credential and detaches
+  all tabs).
 
 Same-user malware can still read the token file. This is not a sandbox. Connect
 only the browser profile you are willing to expose to local agents, and
