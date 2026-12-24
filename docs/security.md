@@ -17,12 +17,34 @@ One lightweight local daemon (`tabsmith daemon`) owns the WebSocket bridge on
 token. CLI invocations proxy directly to the daemon over `/rpc` without fighting
 over the port or stealing ownership.
 
+The daemon keeps several browsers and Chrome profiles connected at once. Each
+paired browser has its own name, token, socket, and pending requests, so
+pairing, closing, or unpairing one leaves the others alone.
+
+## Which browser gets a request
+
+- A named browser is used, or the call fails and says why. An unknown name fails
+  and lists the paired names.
+- With no name and one browser connected, that one is used.
+- With no name and more than one connected, the call fails and lists the names.
+- With no name and more than one paired, a call that carries a tab id fails, even
+  when only one browser is connected. Two browsers can use the same tab id.
+- A request stays with the browser it started on. A read that is retried after a
+  reconnect waits for that browser and never runs in another one.
+
+A browser is named when it pairs. The default is the product name, such as
+`chrome`, then `chrome-2`. Pairing the same browser profile again keeps its name
+and replaces its token. A name that another paired browser holds is refused.
+
 ## Security
 
 - The bridge binds `127.0.0.1` only.
 - The WebSocket upgrade requires the exact `chrome-extension://<id>` origin.
-- Pairing uses a random token in the first message, compared in constant time
-  with `timingSafeEqual`.
+- Each paired browser has its own random token, sent in the first message and
+  compared in constant time with `timingSafeEqual`. Tokens are not shown in
+  status or logs.
+- Unpairing a browser deletes its token, closes its socket, and fails its pending
+  requests. The other browsers stay paired.
 - The owner record, token store, `eval --out`, and `copy --out` outputs are
   written atomically with mode `0600`.
 - Password inputs are omitted from snapshots and refused by `copy`. Provider

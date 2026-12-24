@@ -177,7 +177,9 @@ describe("bridge", () => {
 
   test("pairs with a one-time code and persists the token", async () => {
     const issued: string[] = []
-    const bridge = await start({ onToken: (token) => void issued.push(token) })
+    const bridge = await start({
+      onBrowsers: (browsers) => void issued.push(...browsers.map((browser) => browser.token)),
+    })
     expect(bridge.paired).toBe(false)
 
     const { code } = bridge.pair()
@@ -194,28 +196,28 @@ describe("bridge", () => {
     expect(bridge.connected).toBe(true)
   })
 
-  test("rotates the token when another extension pairs so the old token is rejected", async () => {
-    const issued: string[] = []
+  test("rotates the token when the same install pairs again so the old token is rejected", async () => {
+    const issued: string[][] = []
     const bridge = await start({
-      token: "initial-token",
-      onToken: (token) => void issued.push(token),
+      browsers: [{ name: "chrome", token: "initial-token", pairedAt: 1, installId: "install-one" }],
+      onBrowsers: (browsers) => void issued.push(browsers.map((browser) => browser.token)),
     })
 
     const first = await connect(bridge.port)
-    first.send({ t: "auth", token: "initial-token" })
+    first.send({ t: "auth", token: "initial-token", installId: "install-one" })
     await first.waitFor((message) => message.t === "auth-ok")
 
     const { code } = bridge.pair()
     const firstClosed = closed(first.socket)
     const second = await connect(bridge.port)
-    second.send({ t: "pair", code })
+    second.send({ t: "pair", code, installId: "install-one", label: "chrome" })
     const ok = await second.waitFor((message) => message.t === "pair-ok")
 
     if (typeof ok.token !== "string") {
       throw new Error("pairing response did not include a token")
     }
     expect(ok.token).not.toBe("initial-token")
-    expect(issued).toEqual([ok.token])
+    expect(issued).toEqual([[ok.token]])
     await firstClosed
 
     const stale = await connect(bridge.port)

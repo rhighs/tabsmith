@@ -465,12 +465,12 @@ const fixtureServer = Bun.serve({
   },
 })
 const fixtureUrl = `http://127.0.0.1:${fixtureServer.port}`
-let pairedToken
+let pairedBrowsers
 let bridge = createBridge({
   port: PORT,
   extensionOrigin: `chrome-extension://${EXTENSION_ID}`,
-  onToken: (token) => {
-    pairedToken = token
+  onBrowsers: (browsers) => {
+    pairedBrowsers = browsers
   },
   log: (message) => log("bridge:", message),
 })
@@ -1327,14 +1327,14 @@ try {
   }
   log("scroll (container + intoView), native <select>, scoped text, and back/forward/reload ok")
 
-  if (!pairedToken) {
-    throw new Error("paired token was not captured")
+  if (pairedBrowsers?.length !== 1) {
+    throw new Error(`expected one paired browser, got ${pairedBrowsers?.length ?? 0}`)
   }
   await bridge.stop()
   bridge = createBridge({
     port: PORT,
     extensionOrigin: `chrome-extension://${EXTENSION_ID}`,
-    token: pairedToken,
+    browsers: pairedBrowsers,
     log: (message) => log("bridge-restarted:", message),
   })
   await bridge.start()

@@ -1,12 +1,19 @@
-import { type ExtensionInfo, FORWARDABLE } from "./bridge-protocol.ts"
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object"
+import {
+  BROWSER_NAME_RULE,
+  type BrowserStatus,
+  type ExtensionInfo,
+  FORWARDABLE,
+  isBrowserName,
+  isRecord,
+} from "./bridge-protocol.ts"
 
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 const json = (payload: unknown, status = 200) => Response.json(payload, { status })
+
+const badName = (field: string) =>
+  json({ ok: false, error: `invalid ${field}: ${BROWSER_NAME_RULE}` }, 400)
 
 export type ControlContext = {
   readonly controlToken: string | undefined
@@ -17,10 +24,17 @@ export type ControlContext = {
     readonly paired: boolean
     readonly pairGeneration: number
     readonly extension?: ExtensionInfo
+    readonly browsers: readonly BrowserStatus[]
     readonly events: readonly string[]
   }
-  readonly issuePairing: () => { readonly code: string; readonly expiresAt: number }
-  readonly dispatch: (method: string, params?: unknown, timeoutMs?: number) => Promise<unknown>
+  readonly issuePairing: (name?: string) => { readonly code: string; readonly expiresAt: number }
+  readonly unpair: (browser: string) => Promise<void>
+  readonly dispatch: (
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+    browser?: string,
+  ) => Promise<unknown>
 }
 
 export async function handleControlRequest(
@@ -59,7 +73,24 @@ export async function handleControlRequest(
   }
 
   if (body.op === "pair") {
-    return json({ ok: true, result: context.issuePairing() })
+    const name = body.name
+    if (name !== undefined && !isBrowserName(name)) {
+      return badName("name")
+    }
+    return json({ ok: true, result: context.issuePairing(name) })
+  }
+
+  if (body.op === "unpair") {
+    const browser = body.browser
+    if (!isBrowserName(browser)) {
+      return badName("browser")
+    }
+    try {
+      await context.unpair(browser)
+      return json({ ok: true, result: { browser } })
+    } catch (error) {
+      return json({ ok: false, error: describe(error) })
+    }
   }
 
   if (body.op === "request") {
@@ -67,12 +98,19 @@ export async function handleControlRequest(
     if (!FORWARDABLE.has(method)) {
       return json({ ok: false, error: `method not allowed: ${method}` }, 400)
     }
+    const browser = body.browser
+    if (browser !== undefined && !isBrowserName(browser)) {
+      return badName("browser")
+    }
     const timeoutMs =
       typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs) && body.timeoutMs > 0
         ? Math.min(Math.round(body.timeoutMs), 120_000)
         : undefined
     try {
-      return json({ ok: true, result: await context.dispatch(method, body.params, timeoutMs) })
+      return json({
+        ok: true,
+        result: await context.dispatch(method, body.params, timeoutMs, browser),
+      })
     } catch (error) {
       return json({ ok: false, error: describe(error) })
     }
