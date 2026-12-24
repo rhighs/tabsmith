@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createBridge } from "../src/bridge.ts"
 import * as browser from "../src/tools.ts"
+import { approveAs, checkNamingAndUnpair } from "./e2e-naming.mjs"
 
 const CHROME =
   process.env.E2E_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -585,6 +586,8 @@ try {
           }))
           return {
             badge: byId("badge-label")?.textContent ?? "",
+            name: byId("browser-name")?.textContent ?? "",
+            notice: byId("notice")?.hidden ? "" : (byId("notice")?.textContent ?? ""),
             tone: byId("badge")?.dataset?.tone ?? "",
             primaryHidden: byId("primary-action")?.hidden ?? true,
             primaryText: byId("primary-action")?.textContent ?? "",
@@ -632,35 +635,16 @@ try {
   )
   log("popup pair-request response:", JSON.stringify(response.result?.value))
 
-  const pairTarget = await waitFor(
-    async () => {
-      const { targetInfos } = await cdp.send("Target.getTargets")
-      return targetInfos.find((target) => target.url.includes("/pair/"))
-    },
-    { label: "pair approval page" },
+  const suggested = await approveAs(
+    { cdp, bridge, waitFor },
+    { name: "rm", refused: [["RM", "a browser name is"]] },
   )
-  const pairUrl = pairTarget.url
-  log(`pair approval page ${pairUrl}`)
-  const approvalPage = await fetch(pairUrl)
-  if (!approvalPage.ok) {
-    throw new Error(`pair page returned ${approvalPage.status}`)
-  }
-  const token = new URL(pairUrl).searchParams.get("token")
-  if (!token) {
-    throw new Error("pair URL has no token")
-  }
-  const approved = await fetch(pairUrl, {
-    method: "POST",
-    body: new URLSearchParams({ token, decision: "allow" }),
-  })
-  if (!approved.ok) {
-    throw new Error(`pair approval returned ${approved.status}`)
-  }
-  log("approved through the local page")
+  log(`approved as rm through the local page, which suggested ${suggested}`)
 
-  await waitFor(() => Promise.resolve(bridge.paired && bridge.connected), {
-    label: "paired connection",
-  })
+  await waitFor(
+    () => Promise.resolve(bridge.browsers[0]?.name === "rm" && bridge.browsers[0].connected),
+    { label: "paired connection" },
+  )
   log("bridge reports paired + connected")
 
   await waitFor(
@@ -669,6 +653,7 @@ try {
       return (
         dom &&
         (dom.badge === "Connected" || dom.badge === "Running") &&
+        dom.name === "rm" &&
         dom.primaryHidden &&
         !dom.secondaryHidden &&
         dom.secondaryText === "Disconnect" &&
@@ -1503,6 +1488,16 @@ try {
     )
   }
   log("popup focus and close, and close --all --force, reach session tabs ok")
+
+  await checkNamingAndUnpair({
+    cdp,
+    bridge,
+    origin: `chrome-extension://${EXTENSION_ID}`,
+    popupSession: sessionId,
+    readPopupDom,
+    waitFor,
+  })
+  log("name and install id after a restart, unpair beside another browser and without a daemon ok")
 
   console.log("\nE2E OK")
 } finally {

@@ -27,13 +27,13 @@ export type BrowserRegistry = {
   save(): Promise<void>
   find(name: string): BrowserConnection
   pick(name: string | undefined, params: unknown): BrowserConnection
-  freeName(label: string | undefined): string
+  suggestName(identity: PairingIdentity): string
   pair(
     identity: PairingIdentity,
     token: string,
     name: string | undefined,
     onPaired: (browser: BrowserConnection) => void,
-  ): Promise<void>
+  ): Promise<BrowserConnection>
   adoptInstallId(browser: BrowserConnection, installId: string): Promise<void>
   remove(browser: BrowserConnection): Promise<void>
 }
@@ -93,6 +93,9 @@ export const createBrowserRegistry = (options: RegistryOptions): BrowserRegistry
     }
     return name
   }
+
+  const pairedAs = (identity: PairingIdentity) =>
+    browsers.find((browser) => browser === identity.browser) ?? byInstallId(identity.installId)
 
   const claimName = (
     current: BrowserConnection | undefined,
@@ -182,12 +185,12 @@ export const createBrowserRegistry = (options: RegistryOptions): BrowserRegistry
       return connected[0]
     },
 
-    freeName,
+    suggestName: (identity) => pairedAs(identity)?.name ?? freeName(identity.label),
 
     pair: (identity, token, name, onPaired) =>
       enqueue(async () => {
         const known = byInstallId(identity.installId)
-        const current = browsers.find((browser) => browser === identity.browser) ?? known
+        const current = pairedAs(identity)
         const installId = current?.record.installId ?? (known ? undefined : identity.installId)
         const record: BrowserRecord = {
           name: claimName(current, name, identity.label),
@@ -199,12 +202,13 @@ export const createBrowserRegistry = (options: RegistryOptions): BrowserRegistry
           await persist(recordsWith(current, record))
           current.record = record
           onPaired(current)
-          return
+          return current
         }
         await persist([...browsers.map((browser) => browser.record), record])
         const added = connect(record)
         browsers = [...browsers, added]
         onPaired(added)
+        return added
       }),
 
     adoptInstallId: (browser, installId) =>

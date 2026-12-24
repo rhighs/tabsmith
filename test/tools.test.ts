@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
+import { EXTENSION_CAPABILITIES } from "../src/bridge.ts"
 import type { PromiseBrowserChannel } from "../src/channel.ts"
 import * as browser from "../src/tools.ts"
 
@@ -325,7 +326,7 @@ describe("tools waitFor and browser actions", () => {
         extension: {
           version: "0.1.0",
           versionName: "0.1.0",
-          capabilities: ["page.text", "page.navigate", "page.pointer.selector", "page.screenshot"],
+          capabilities: [...EXTENSION_CAPABILITIES],
         },
         events: [],
       }),

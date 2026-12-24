@@ -2,8 +2,9 @@ import {
   type BrowserRecord,
   type BrowserStatus,
   type ExtensionInfo,
+  missingCapability,
   parseExtensionInfo,
-  requiredCapability,
+  requiredCapabilities,
   SAFE_RETRY_METHODS,
   STALE_FAILURE,
   staleExtensionError,
@@ -90,15 +91,8 @@ export const createBrowserConnection = (
     }
   }
 
-  const isReady = (capability: string | undefined): boolean => {
-    if (!socket) {
-      return false
-    }
-    if (!capability) {
-      return true
-    }
-    return Boolean(extension?.capabilities?.includes(capability))
-  }
+  const isReady = (required: readonly string[]): boolean =>
+    socket !== undefined && missingCapability(required, extension) === undefined
 
   const notifyReady = () => {
     for (const waiter of [...waiters]) {
@@ -106,8 +100,8 @@ export const createBrowserConnection = (
     }
   }
 
-  const waitForReconnect = (capability: string | undefined): Promise<boolean> => {
-    if (isReady(capability)) {
+  const waitForReconnect = (required: readonly string[]): Promise<boolean> => {
+    if (isReady(required)) {
       return Promise.resolve(true)
     }
     if (reconnectWaitMs <= 0) {
@@ -120,7 +114,7 @@ export const createBrowserConnection = (
       }
       const waiter: ReconnectWaiter = {
         check: () => {
-          if (isReady(capability)) {
+          if (isReady(required)) {
             finish()
             resolve(true)
           }
@@ -132,7 +126,7 @@ export const createBrowserConnection = (
       }
       const timer = setTimeout(() => {
         finish()
-        resolve(isReady(capability))
+        resolve(isReady(required))
       }, reconnectWaitMs)
       waiters.add(waiter)
     })
@@ -144,9 +138,9 @@ export const createBrowserConnection = (
     params: unknown,
     timeoutMs: number | undefined,
   ): Promise<T> => {
-    const capability = requiredCapability(method, params)
-    if (capability && !extension?.capabilities?.includes(capability)) {
-      return Promise.reject(staleExtensionError(capability, extension))
+    const missing = missingCapability(requiredCapabilities(method, params), extension)
+    if (missing !== undefined) {
+      return Promise.reject(staleExtensionError(missing, extension))
     }
     const id = `r${++sequence}`
     return new Promise<T>((resolve, reject) => {
@@ -250,9 +244,9 @@ export const createBrowserConnection = (
     },
 
     async request<T>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
-      const capability = requiredCapability(method, params)
-      if (!socket || (capability && extension === undefined)) {
-        await waitForReconnect(capability)
+      const required = requiredCapabilities(method, params)
+      if (!socket || (required.length > 0 && extension === undefined)) {
+        await waitForReconnect(required)
         if (!socket) {
           throw notConnectedError()
         }
@@ -268,7 +262,7 @@ export const createBrowserConnection = (
             `browser bridge: extension disconnected (${record.name}) during ${method}; the action may or may not have happened, check page state before retrying`,
           )
         }
-        const reconnected = await waitForReconnect(capability)
+        const reconnected = await waitForReconnect(required)
         if (!reconnected || !socket) {
           throw new Error(
             `browser bridge: extension disconnected (${record.name}): check the browser is open and click Reconnect in Tabsmith Browser Bridge`,

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
+import { EXTENSION_CAPABILITIES } from "../src/bridge.ts"
 import {
   asPromiseChannel,
   type ChannelOptions,
@@ -86,6 +87,7 @@ const connectExtension = async (port: number, token: string) => {
   const welcome = nextMessage(socket, (message) => message.t === "auth-ok")
   socket.send(JSON.stringify({ t: "auth", token }))
   await welcome
+  socket.send(JSON.stringify({ t: "hello", capabilities: [...EXTENSION_CAPABILITIES] }))
   return socket
 }
 

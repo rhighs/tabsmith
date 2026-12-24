@@ -9,6 +9,9 @@ import { diskExtensionVersion } from "../src/config.ts"
 
 const ORIGIN = "chrome-extension://testextensionid"
 
+const REPLACED_REASON =
+  "this browser connected a second time; click Take over to use this connection"
+
 type Message = Record<string, unknown>
 
 const isMessage = (value: unknown): value is Message => value !== null && typeof value === "object"
@@ -297,12 +300,12 @@ describe("bridge", () => {
     expect(await pending).toEqual({ ok: true })
   })
 
-  test("requires capabilities only for the pointer path the extension will use", async () => {
+  test("requires the selector capability only for the pointer path that uses it", async () => {
     const bridge = await start({ token: "t" })
     const fake = await connect(bridge.port)
     fake.send({ t: "auth", token: "t" })
     await fake.waitFor((message) => message.t === "auth-ok")
-    fake.send({ t: "hello", capabilities: [] })
+    fake.send({ t: "hello", capabilities: ["page.pointer"] })
     await waitForExtension(bridge, (extension) => Array.isArray(extension.capabilities))
 
     await expect(bridge.request("page.pointer", { selector: "button" })).rejects.toThrow(
@@ -395,12 +398,14 @@ describe("bridge", () => {
     await expect(pending).rejects.toThrow("extension disconnected")
   })
 
-  test("closes sockets that never authenticate", async () => {
+  test("closes a socket that never asks for anything as idle while a browser is paired", async () => {
     const bridge = await start({ token: "t", authTimeoutMs: 60 })
     const fake = await connect(bridge.port)
-    const failure = await fake.waitFor((message) => message.t === "auth-fail", 2000)
-    expect(failure.reason).toContain("authentication timeout")
-    await closed(fake.socket)
+    const ending = await new Promise<{ code: number; reason: string }>((resolve) =>
+      fake.socket.addEventListener("close", ({ code, reason }) => resolve({ code, reason })),
+    )
+    expect(ending).toEqual({ code: 1000, reason: "idle" })
+    expect(fake.received).toEqual([])
   })
 
   test("sends heartbeats to the authenticated extension", async () => {
@@ -460,6 +465,7 @@ describe("bridge", () => {
     const fake = await connect(bridge.port)
     fake.send({ t: "auth", token: "t" })
     await fake.waitFor((message) => message.t === "auth-ok")
+    fake.send({ t: "hello", capabilities: [...EXTENSION_CAPABILITIES] })
 
     const response = rpc(bridge.port, control, { op: "request", method: "tabs.list" })
     const request = await fake.waitFor((message) => message.t === "req")
@@ -528,6 +534,7 @@ describe("bridge", () => {
     const fake = await connect(bridge.port)
     fake.send({ t: "auth", token: "t" })
     await fake.waitFor((message) => message.t === "auth-ok")
+    fake.send({ t: "hello", capabilities: [...EXTENSION_CAPABILITIES] })
 
     const response = rpc(bridge.port, control, { op: "request", method: "tabs.list" })
     const request = await fake.waitFor((message) => message.t === "req")
@@ -958,6 +965,8 @@ async function loadTabsModule(): Promise<TabsModule> {
 }
 
 describe("extension bridge-ws", () => {
+  const identity = { installId: expect.any(String), label: "chromium" }
+
   test("persists pauseReason and lastError and restores auth-error and replaced across MV3 restarts", async () => {
     const env = installMockChrome({ local: { token: "stored-token", port: 47389 } })
     const createBridgeClient = await loadBridgeWs()
@@ -1013,9 +1022,7 @@ describe("extension bridge-ws", () => {
     await Bun.sleep(10)
     expect(env.localStore.paused).toBe(true)
     expect(env.localStore.pauseReason).toBe("replaced")
-    expect(env.localStore.lastError).toBe(
-      "replaced by another browser profile; click Take over to reconnect",
-    )
+    expect(env.localStore.lastError).toBe(REPLACED_REASON)
 
     const restartedAfterReplace = createBridgeClient(async () => ({}))
     cleanups.push(() => restartedAfterReplace.closeCurrentSocket())
@@ -1024,9 +1031,7 @@ describe("extension bridge-ws", () => {
     expect(restartedAfterReplace.getStatus().phase).toBe("replaced")
     expect(restartedAfterReplace.getStatus().paired).toBe(true)
     expect(restartedAfterReplace.getStatus().paused).toBe(true)
-    expect(restartedAfterReplace.getStatus().error).toBe(
-      "replaced by another browser profile; click Take over to reconnect",
-    )
+    expect(restartedAfterReplace.getStatus().error).toBe(REPLACED_REASON)
 
     await restartedAfterReplace.setPaused(true, "user")
     expect(env.localStore.paused).toBe(true)
@@ -1076,7 +1081,7 @@ describe("extension bridge-ws", () => {
         port: 47389,
         paused: true,
         pauseReason: "replaced",
-        lastError: "replaced by another browser profile; click Take over to reconnect",
+        lastError: REPLACED_REASON,
       },
       onLocalGet: async (_keys, snapshot) => {
         reconnectGetCalls += 1
@@ -1123,7 +1128,9 @@ describe("extension bridge-ws", () => {
       throw new Error("expected reconnect WebSocket to be created")
     }
     reconnectSocket.emitOpen()
-    expect(reconnectSocket.sent).toEqual([{ t: "auth", token: "tok" }])
+    expect(reconnectSocket.sent).toEqual([
+      { t: "auth", token: "tok", installId: expect.any(String) },
+    ])
 
     const pairGate = createDeferred()
     let pairGetCalls = 0
@@ -1165,7 +1172,7 @@ describe("extension bridge-ws", () => {
     await hydratingPair
     pairSocket.emitOpen()
     await pendingPair
-    expect(pairSocket.sent).toEqual([{ t: "pair", code: "654321" }])
+    expect(pairSocket.sent).toEqual([{ t: "pair", code: "654321", ...identity }])
     expect(pairClient.getStatus().phase).toBe("pairing")
     expect(pairClient.getStatus().paused).toBe(false)
     expect(pairStatuses).not.toContain("error")
@@ -1211,7 +1218,7 @@ describe("extension bridge-ws", () => {
     await hydratingApproval
     approvalSocket.emitOpen()
     await pendingApproval
-    expect(approvalSocket.sent).toEqual([{ t: "pair-request" }])
+    expect(approvalSocket.sent).toEqual([{ t: "pair-request", ...identity }])
     expect(approvalClient.getStatus().phase).toBe("pairing")
     expect(approvalClient.getStatus().paused).toBe(false)
     expect(approvalStatuses).not.toContain("error")
@@ -1243,12 +1250,15 @@ describe("extension bridge-ws", () => {
     socket.emitOpen()
     await pending
 
-    expect(socket.sent).toEqual([{ t: "pair-request" }])
+    expect(socket.sent).toEqual([{ t: "pair-request", ...identity }])
     expect(client.getStatus().phase).toBe("pairing")
 
     await client.requestApproval()
     expect(FakeWebSocket.instances).toHaveLength(1)
-    expect(socket.sent).toEqual([{ t: "pair-request" }, { t: "pair-request" }])
+    expect(socket.sent).toEqual([
+      { t: "pair-request", ...identity },
+      { t: "pair-request", ...identity },
+    ])
   })
 
   test("recovers from auth-fail across restart via requestApproval against createBridge", async () => {
@@ -1407,7 +1417,7 @@ describe("extension background", () => {
         port: 47389,
         paused: true,
         pauseReason: "replaced",
-        lastError: "replaced by another browser profile; click Take over to reconnect",
+        lastError: REPLACED_REASON,
       },
       manifest: { version: "0.4.2", version_name: "0.4.2" },
       localGetDelayMs: 25,
@@ -1431,7 +1441,7 @@ describe("extension background", () => {
     expect(restored.paired).toBe(true)
     expect(restored.paused).toBe(true)
     expect(restored.diskVersion).toBeNull()
-    expect(restored.error).toBe("replaced by another browser profile; click Take over to reconnect")
+    expect(restored.error).toBe(REPLACED_REASON)
     expect(FakeWebSocket.instances).toHaveLength(0)
 
     const reconnectResp = await new Promise<unknown>((resolve) => {
@@ -1479,11 +1489,27 @@ describe("extension background", () => {
     expect(env.localStore.pauseReason).toBe("user")
     expect(env.localStore.lastError).toBeNull()
 
-    const forgetResp = await new Promise<unknown>((resolve) => {
+    const openSockets = FakeWebSocket.instances.length
+    const forgetting = new Promise<unknown>((resolve) => {
       const keepOpen = listener({ type: "forget" }, {}, resolve)
       expect(keepOpen).toBe(true)
     })
-    expect(forgetResp).toEqual({ ok: true })
+    for (let i = 0; i < 30 && FakeWebSocket.instances.length === openSockets; i += 1) {
+      await Bun.sleep(5)
+    }
+    const unpairSocket = FakeWebSocket.instances[openSockets]
+    if (!unpairSocket) {
+      throw new Error("background.js did not open a socket to unpair")
+    }
+    unpairSocket.emitOpen()
+    await unpairSocket.emitMessage({ t: "auth-ok" })
+    expect(unpairSocket.sent).toEqual([
+      { t: "auth", token: "tok", installId: expect.any(String) },
+      { t: "unpair" },
+    ])
+    expect(env.localStore.token).toBe("tok")
+    unpairSocket.emitClose(1000, "unpaired")
+    expect(await forgetting).toEqual({ ok: true, removed: true })
     expect(env.localStore.pauseReason).toBe("user")
     expect(env.localStore.token).toBeUndefined()
 

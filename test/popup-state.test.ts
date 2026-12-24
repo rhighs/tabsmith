@@ -99,10 +99,13 @@ describe("popup-state", () => {
       paired: true,
       paused: true,
       bridgePort: 47389,
-      error: "replaced by another browser profile",
+      browserName: "rm",
     })
 
     expect(model.kind).toBe("replaced")
+    expect(model.browserName).toBe("rm")
+    expect(model.headline).toBe("This browser connected twice")
+    expect(model.detail).toBe("The daemon kept the newer connection and closed this one.")
     expect(model.tone).toBe("caution")
     expect(model.badgeLabel).toBe("Replaced")
     expect(model.primaryAction).toEqual({ id: "reconnect", label: "Take over", variant: "primary" })
@@ -401,6 +404,7 @@ describe("popup-state", () => {
 
     const replaced = deriveActionBadge({ phase: "replaced", paired: true }, 0)
     expect(replaced.text).toBe("!")
+    expect(replaced.title).toBe("Tabsmith · This browser connected twice")
 
     const reconnecting = deriveActionBadge(
       { phase: "reconnecting", paired: true, daemonReachable: true },

@@ -35,7 +35,7 @@ export function formatHost(rawUrl) {
   }
 }
 
-function normalizeVersion(value) {
+function normalizeText(value) {
   if (typeof value !== "string") {
     return null
   }
@@ -156,7 +156,7 @@ export function deriveActionBadge(status, agentTabCount = 0) {
         text: "!",
         background: "#b45309",
         color: "#ffffff",
-        title: "Tabsmith · Replaced by another profile",
+        title: "Tabsmith · This browser connected twice",
       }
     case "pairing":
       return {
@@ -185,8 +185,9 @@ export function deriveActionBadge(status, agentTabCount = 0) {
 export function derivePopupModel(status, now = Date.now()) {
   const kind = deriveStateKind(status)
   const port = typeof status?.bridgePort === "number" ? status.bridgePort : 47389
-  const version = normalizeVersion(status?.version)
-  const diskVersion = normalizeVersion(status?.diskVersion)
+  const version = normalizeText(status?.version)
+  const diskVersion = normalizeText(status?.diskVersion)
+  const browserName = normalizeText(status?.browserName)
   const agentTabs = normalizeAgentTabs(status?.agentTabs)
   const attachedCount = typeof status?.attachedCount === "number" ? status.attachedCount : 0
   const activeCommands = typeof status?.activeCommands === "number" ? status.activeCommands : 0
@@ -207,6 +208,7 @@ export function derivePopupModel(status, now = Date.now()) {
   if (kind === "offline") {
     return {
       kind,
+      browserName,
       tone: "error",
       pulsing: false,
       badgeLabel: "Unavailable",
@@ -237,6 +239,7 @@ export function derivePopupModel(status, now = Date.now()) {
           : (formatRelativeTime(status.lastActivityAt, now) ?? "Ready")
     return {
       kind,
+      browserName,
       tone: "connected",
       pulsing: activeCommands > 0,
       badgeLabel: activeCommands > 0 ? "Running" : "Connected",
@@ -261,11 +264,12 @@ export function derivePopupModel(status, now = Date.now()) {
   if (kind === "paused") {
     return {
       kind,
+      browserName,
       tone: "idle",
       pulsing: false,
       badgeLabel: "Paused",
       headline: "Bridge paused",
-      detail: "Local agents cannot reach this Chrome profile until you reconnect.",
+      detail: "Local agents cannot reach this browser profile until you reconnect.",
       hintCommand: null,
       primaryAction: { id: "reconnect", label: "Reconnect", variant: "primary" },
       secondaryAction: null,
@@ -285,11 +289,12 @@ export function derivePopupModel(status, now = Date.now()) {
   if (kind === "replaced") {
     return {
       kind,
+      browserName,
       tone: "caution",
       pulsing: false,
       badgeLabel: "Replaced",
-      headline: "Another profile took over",
-      detail: "A different Chrome profile connected to this local daemon.",
+      headline: "This browser connected twice",
+      detail: "The daemon kept the newer connection and closed this one.",
       hintCommand: null,
       primaryAction: { id: "reconnect", label: "Take over", variant: "primary" },
       secondaryAction: null,
@@ -310,6 +315,7 @@ export function derivePopupModel(status, now = Date.now()) {
     const unreachable = daemonOffline || Boolean(errorText)
     return {
       kind,
+      browserName,
       tone: "caution",
       pulsing: !unreachable,
       badgeLabel: unreachable ? "Daemon offline" : "Connecting",
@@ -336,11 +342,12 @@ export function derivePopupModel(status, now = Date.now()) {
   if (kind === "pairing") {
     return {
       kind,
+      browserName,
       tone: "pairing",
       pulsing: true,
       badgeLabel: "Pairing",
       headline: "Waiting for approval",
-      detail: "Approve this Chrome profile in the Tabsmith tab that opened.",
+      detail: "Approve this browser profile in the Tabsmith tab that opened.",
       hintCommand: null,
       primaryAction: { id: "connect", label: "Open approval tab", variant: "secondary" },
       secondaryAction: null,
@@ -360,6 +367,7 @@ export function derivePopupModel(status, now = Date.now()) {
   if (kind === "auth-error") {
     return {
       kind,
+      browserName,
       tone: "error",
       pulsing: false,
       badgeLabel: "Auth error",
@@ -383,13 +391,14 @@ export function derivePopupModel(status, now = Date.now()) {
 
   return {
     kind: "unpaired",
+    browserName,
     tone: daemonOffline ? "caution" : "idle",
     pulsing: false,
     badgeLabel: daemonOffline ? "Daemon offline" : "Not paired",
     headline: daemonOffline ? "Local daemon unreachable" : "Not connected to Tabsmith",
     detail: daemonOffline
       ? `Start the local daemon on 127.0.0.1:${port}, then connect.`
-      : "Approve this Chrome profile to let local CLI agents drive tabs.",
+      : "Approve this browser profile to let local CLI agents drive tabs.",
     hintCommand: daemonOffline ? "tabsmith service start" : null,
     primaryAction: { id: "connect", label: "Connect to Tabsmith", variant: "primary" },
     secondaryAction: null,
