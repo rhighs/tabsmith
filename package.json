@@ -30,6 +30,7 @@
     "check": "bun run check:biome && bun run check:comments && bun run check:types && bun run check:guards && bun test",
     "format": "biome check --write .",
     "e2e:chrome": "bun run script/e2e-chrome.mjs",
+    "e2e:browsers": "bun run script/e2e-browsers.mjs",
     "release:prepare": "bun run scripts/release-prepare.ts",
     "publish": "bun run scripts/publish.ts"
   },

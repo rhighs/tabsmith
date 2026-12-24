@@ -14,6 +14,14 @@ The acceptance run loads the extension into a throwaway Chrome profile, pairs an
 
 It starts Google Chrome from `/Applications` by default. Set `E2E_CHROME` to run another Chromium binary, `E2E_CHROME_ARGS` to add space-separated browser flags, and `E2E_PORT` to move the bridge off port 47389. Set `E2E_SHOTS` to a folder to keep the screenshots of the agent pointer.
 
+```bash
+bun run e2e:browsers
+```
+
+This run starts a real daemon and two throwaway profiles, and one agent works in each browser at the same time, all through the CLI. It checks that no agent can list, read, change, or close another agent's tab, also when both browsers have a tab with the same id, that calls without a name stop, and that every browser comes back after a daemon restart.
+
+Set `E2E_BROWSERS` to a comma-separated list of browser binaries to run it across products. One binary is started twice. `E2E_CHROME_ARGS` applies here too, and `E2E_PORT` replaces the free port it picks. It passes on Linux with Chromium 161, Brave 159, and Edge 159. Arc is not tested yet.
+
 The repository follows the Superaligned guideline catalog. The scopes, ceilings, and current debt are in [guidelines.md](guidelines.md).
 
 ## Versions and releasing

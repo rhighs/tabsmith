@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process"
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,84 +5,19 @@ import { fileURLToPath } from "node:url"
 import { createBridge } from "../src/bridge.ts"
 import * as browser from "../src/tools.ts"
 import { checkCursor } from "./e2e-cursor.mjs"
+import {
+  CHROME,
+  EXTENSION_ID,
+  launchBrowser,
+  openPopup,
+  setBridgePort,
+  waitFor,
+} from "./e2e-lib.mjs"
 import { approveAs, checkNamingAndUnpair } from "./e2e-naming.mjs"
 
-const CHROME =
-  process.env.E2E_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-const CHROME_ARGS = (process.env.E2E_CHROME_ARGS ?? "").split(" ").filter(Boolean)
 const PORT = Number(process.env.E2E_PORT ?? 47389)
-const EXTENSION_DIR = fileURLToPath(new URL("../extension", import.meta.url))
-const EXTENSION_ID = "moobnapcoklddmjmhbgpmpibpmjfimdd"
 
 const log = (...args) => console.log("[e2e]", ...args)
-
-async function waitFor(fn, { timeoutMs = 20_000, intervalMs = 200, label = "condition" } = {}) {
-  const started = Date.now()
-  for (;;) {
-    const value = await fn().catch(() => undefined)
-    if (value) {
-      return value
-    }
-    if (Date.now() - started > timeoutMs) {
-      throw new Error(`timed out waiting for ${label}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs))
-  }
-}
-
-class Cdp {
-  constructor(socket) {
-    this.socket = socket
-    this.nextId = 1
-    this.pending = new Map()
-    socket.addEventListener("message", (event) => {
-      let message
-      try {
-        message = JSON.parse(String(event.data))
-      } catch {
-        return
-      }
-      if (!message.id || !this.pending.has(message.id)) {
-        return
-      }
-      const { resolve, reject } = this.pending.get(message.id)
-      this.pending.delete(message.id)
-      if (message.error) {
-        reject(new Error(`${message.error.code}: ${message.error.message}`))
-      } else {
-        resolve(message.result)
-      }
-    })
-  }
-
-  static async connect(url) {
-    const socket = new WebSocket(url)
-    const cdp = new Cdp(socket)
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", () => resolve(), { once: true })
-      socket.addEventListener("error", () => reject(new Error("cdp connect failed")), {
-        once: true,
-      })
-    })
-    return cdp
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
-    })
-  }
-
-  close() {
-    try {
-      this.socket.close()
-    } catch {
-      return
-    }
-  }
-}
 
 const profile = await mkdtemp(join(tmpdir(), "scb-e2e-"))
 const TEST_OAUTH_SECRET = ["GOCSPX", "LiveTestSecret1234567890"].join("-")
@@ -480,98 +414,13 @@ let bridge = createBridge({
 await bridge.start()
 log(`bridge listening on 127.0.0.1:${bridge.port}`)
 
-const chrome = spawn(
-  CHROME,
-  [
-    "--headless=new",
-    `--user-data-dir=${profile}`,
-    "--remote-debugging-port=0",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-component-update",
-    ...CHROME_ARGS,
-    "about:blank",
-  ],
-  { stdio: ["ignore", "ignore", "pipe"] },
-)
-process.once("exit", () => {
-  try {
-    chrome.kill("SIGKILL")
-  } catch {
-    return
-  }
-})
-chrome.stderr.on("data", (chunk) => {
-  const line = String(chunk).trim()
-  if (line) {
-    log("chrome:", line)
-  }
-})
-
-let cdp
+let chrome
 try {
-  const portFile = join(profile, "DevToolsActivePort")
-  const raw = await waitFor(() => readFile(portFile, "utf8"), { label: "DevToolsActivePort" })
-  const debugPort = raw.split("\n")[0]
-  const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json()
-  cdp = await Cdp.connect(version.webSocketDebuggerUrl)
-  log(`chrome ${version.Browser}, debug port ${debugPort}`)
-
-  const loaded = await cdp.send("Extensions.loadUnpacked", { path: EXTENSION_DIR })
-  log(`loaded extension ${loaded.id}`)
-  if (loaded.id !== EXTENSION_ID) {
-    throw new Error(`extension id mismatch: ${loaded.id} != ${EXTENSION_ID}`)
-  }
-
-  const popupUrl = `chrome-extension://${EXTENSION_ID}/popup.html`
-  const { targetId } = await cdp.send("Target.createTarget", { url: popupUrl })
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true })
-  await waitFor(
-    async () =>
-      (
-        await cdp.send(
-          "Runtime.evaluate",
-          { expression: "document.readyState", returnByValue: true },
-          sessionId,
-        )
-      ).result.value === "complete",
-    { label: "popup load" },
-  )
-  await waitFor(
-    async () => {
-      const res = await cdp.send(
-        "Runtime.evaluate",
-        {
-          expression: `chrome.runtime.sendMessage({ type: "status" }).catch(() => null)`,
-          awaitPromise: true,
-          returnByValue: true,
-        },
-        sessionId,
-      )
-      return Boolean(res.result?.value?.bridgePort)
-    },
-    { label: "service worker ready" },
-  )
-
+  chrome = await launchBrowser({ binary: CHROME, profile, log })
+  const { cdp } = chrome
+  const sessionId = await openPopup(cdp)
   if (bridge.port !== 47389) {
-    await cdp.send(
-      "Runtime.evaluate",
-      {
-        expression: `chrome.storage.local.set({ port: ${bridge.port} })`,
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      sessionId,
-    )
-    await cdp.send(
-      "Runtime.evaluate",
-      {
-        expression: `chrome.runtime.sendMessage({ type: "reconnect" })`,
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      sessionId,
-    )
+    await setBridgePort(cdp, sessionId, bridge.port)
   }
 
   const readPopupDom = async () => {
@@ -1511,10 +1360,7 @@ try {
 
   console.log("\nE2E OK")
 } finally {
-  cdp?.close()
-  chrome.kill("SIGKILL")
-  chrome.stderr?.destroy()
-  chrome.unref()
+  await chrome?.close()
   await fixtureServer.stop(true)
   await bridge.stop()
   await rm(profile, { recursive: true, force: true })

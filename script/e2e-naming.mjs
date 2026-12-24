@@ -1,3 +1,5 @@
+import { evaluate } from "./e2e-lib.mjs"
+
 const NOTHING_FOCUSED = "BODY"
 
 const expect = (ok, label, detail) => {
@@ -6,22 +8,13 @@ const expect = (ok, label, detail) => {
   }
 }
 
-const evaluate = async (cdp, sessionId, expression) => {
-  const res = await cdp.send(
-    "Runtime.evaluate",
-    { expression, awaitPromise: true, returnByValue: true },
-    sessionId,
-  )
-  return res.result?.value
-}
-
 const names = (bridge) => bridge.browsers.map((browser) => browser.name)
 
 const readApprovalPage = (cdp, sessionId) =>
   evaluate(
     cdp,
     sessionId,
-    `document.readyState === "complete" && !window.submitted && {
+    `document.readyState === "complete" && !window.submitted && document.querySelector("h1") && {
       focused: document.activeElement?.tagName,
       name: document.querySelector("input[name=name]")?.value,
       error: document.querySelector("#name-error")?.textContent,
@@ -31,7 +24,7 @@ const readApprovalPage = (cdp, sessionId) =>
     }`,
   )
 
-const openApprovalPage = async ({ cdp, waitFor }) => {
+export const openApprovalPage = async ({ cdp, waitFor }) => {
   const { targetId } = await waitFor(
     async () => {
       const { targetInfos } = await cdp.send("Target.getTargets")
