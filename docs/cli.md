@@ -66,7 +66,7 @@ tabsmith close --tab "$T"
 
 ### Who can use which tab
 
-A tab opened with `--session a` belongs to session `a`, and so does every tab opened from it.
+A tab opened with `--session a` belongs to session `a`, and so does every tab that its page opens, whichever tab is active at that moment.
 
 ```bash
 T=$(tabsmith open https://example.com --session a --id)

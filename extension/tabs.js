@@ -451,26 +451,21 @@ export async function closeAllAgentTabs() {
   return removeTabIds([...ids])
 }
 
-chrome.tabs.onCreated.addListener((tab) => {
-  if (typeof tab.id !== "number" || typeof tab.openerTabId !== "number") {
-    return
-  }
-  const openerId = tab.openerTabId
-  const childId = tab.id
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
   void (async () => {
     await ensureHydrated()
-    if (!agentTabs.has(openerId)) {
+    if (!agentTabs.has(sourceTabId)) {
       return
     }
-    agentTabs.add(childId)
+    agentTabs.add(tabId)
     for (const set of sessionTabs.values()) {
-      if (set.has(openerId)) {
-        set.add(childId)
+      if (set.has(sourceTabId)) {
+        set.add(tabId)
       }
     }
-    const list = openedByOpener.get(openerId) ?? []
-    list.push(childId)
-    openedByOpener.set(openerId, list)
+    const list = openedByOpener.get(sourceTabId) ?? []
+    list.push(tabId)
+    openedByOpener.set(sourceTabId, list)
     await persistState()
   })()
 })

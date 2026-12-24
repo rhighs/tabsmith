@@ -56,6 +56,8 @@ and replaces its token. A name that another paired browser holds is refused.
   error names the tab id only, not the other session or what is in the tab. See
   [who can use which tab](cli.md#who-can-use-which-tab). The popup and your own
   clicks still reach every tab.
+- The `webNavigation` permission tells the extension which tab opened a new tab,
+  so the new tab goes to the right session. It is used for nothing else.
 - Tab ownership survives a service worker restart. Reloading the extension or
   restarting the browser clears it, and tabs that stay open then belong to no
   session.

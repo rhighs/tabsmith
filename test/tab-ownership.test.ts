@@ -116,6 +116,7 @@ const createBrowser = () => {
     tabCreated: createEvent(),
     tabRemoved: createEvent(),
     tabUpdated: createEvent(),
+    navigationTarget: createEvent(),
     debuggerEvent: createEvent(),
     debuggerDetach: createEvent(),
   }
@@ -140,6 +141,16 @@ const createBrowser = () => {
     tabs.set(tab.id, tab)
     events.tabCreated.emit(tab)
     return tab
+  }
+
+  const openFrom = (sourceTabId: number): number => {
+    const active = [...tabs.values()].find((tab) => tab.active)
+    const child = addTab({
+      url: "https://owner.test/child",
+      ...(active ? { openerTabId: active.id } : {}),
+    })
+    events.navigationTarget.emit({ sourceTabId, tabId: child.id })
+    return child.id
   }
 
   const getTab = async (id: number): Promise<FakeTab> => {
@@ -223,6 +234,7 @@ const createBrowser = () => {
       onRemoved: events.tabRemoved,
       onUpdated: events.tabUpdated,
     },
+    webNavigation: { onCreatedNavigationTarget: events.navigationTarget },
     tabGroups: { query: async () => [], update: async () => undefined },
     windows: { update: async () => undefined },
     debugger: {
@@ -305,6 +317,7 @@ const createBrowser = () => {
     touches,
     sessionStore,
     addTab,
+    openFrom,
     startWorker,
     request,
     popup,
@@ -461,15 +474,32 @@ describe("tab ownership across sessions", () => {
     expect(forAll.map((tab) => tab.id)).toEqual([person, foreign, own])
   })
 
-  test("a tab opened from a session's tab belongs to that session", async () => {
+  test.each(["session a's tab", "session b's tab", "the person's tab"])(
+    "a tab opened from session a's tab belongs to session a while %s is active",
+    async (active) => {
+      const browser = await startBrowser()
+      browser.addTab({ active: active === "the person's tab" })
+      const owned = await browser.openAs(SESSION_A, { active: active === "session a's tab" })
+      await browser.openAs(SESSION_B, { active: active === "session b's tab" })
+      const params = { tabId: browser.openFrom(owned), settle: false }
+      for (const caller of [SESSION_B, undefined]) {
+        const refused = await browser.request("page.text", { ...params, ...withSession(caller) })
+        expect(refused.error).toBe(refusal(params.tabId))
+      }
+      const allowed = await browser.request("page.text", { ...params, sessionId: SESSION_A })
+      expect(allowed.ok).toBe(true)
+    },
+  )
+
+  test("a tab opened from the person's tab has no owner while a session's tab is active", async () => {
     const browser = await startBrowser()
-    const owned = await browser.openAs(SESSION_A)
-    const child = browser.addTab({ openerTabId: owned, url: "https://owner.test/child" }).id
-    const params = { tabId: child, settle: false }
-    const refused = await browser.request("page.text", { ...params, sessionId: SESSION_B })
-    expect(refused.error).toBe(refusal(child))
-    const allowed = await browser.request("page.text", { ...params, sessionId: SESSION_A })
-    expect(allowed.ok).toBe(true)
+    const person = browser.addTab().id
+    await browser.openAs(SESSION_A, { active: true })
+    const child = browser.openFrom(person)
+    for (const caller of [SESSION_A, SESSION_B, undefined]) {
+      const params = { ...withSession(caller), tabId: child, settle: false }
+      expect(await browser.request("page.text", params)).toMatchObject({ ok: true })
+    }
   })
 })
 

@@ -374,6 +374,7 @@ const fixtureServer = Bun.serve({
           <div id="label">TAB:${id}</div>
           <button id="act">Act ${id}</button>
           <button id="copy-clip">Copy ${id}</button>
+          <a id="open-child" href="/parallel?id=${id}-CHILD" target="_blank">Open child</a>
           <div id="out">idle</div>
           <script>
             document.getElementById("act").addEventListener("click", () => {
@@ -1154,6 +1155,36 @@ try {
     throw new Error(`tabs.list ownership mismatch: ${JSON.stringify({ listedForB, listedForAll })}`)
   }
   log("another session is refused on a session's tab, in multi-tab reads, and in tabs.list ok")
+
+  const ownerA = { name: "A", tabId: tabA.id, sessionId: "session-a" }
+  const ownerB = { name: "B", tabId: tabB.id, sessionId: "session-b" }
+  for (const [owner, other] of [
+    [ownerA, ownerB],
+    [ownerB, ownerA],
+  ]) {
+    await bridge.request("tabs.activate", { tabId: other.tabId, sessionId: other.sessionId })
+    const opening = await bridge.request("page.pointer", {
+      tabId: owner.tabId,
+      sessionId: owner.sessionId,
+      selector: "#open-child",
+      click: true,
+      cursor: false,
+    })
+    const [childId] = opening.openedTabIds ?? []
+    const readChild = (sessionId) => bridge.request("page.text", { tabId: childId, sessionId })
+    const ownerRead = await readChild(owner.sessionId).then((res) => String(res.text), String)
+    const otherRead = await readChild(other.sessionId).then(JSON.stringify, String)
+    if (
+      !ownerRead.includes(`TAB:${owner.name}-CHILD`) ||
+      !otherRead.includes(`tab ${childId} belongs to another session`)
+    ) {
+      throw new Error(
+        `child of a background tab has the wrong owner: ${JSON.stringify({ opening, ownerRead, otherRead })}`,
+      )
+    }
+    await bridge.request("tabs.close", { tabId: childId, sessionId: owner.sessionId })
+  }
+  log("a tab opened from a background session tab belongs to that session ok")
 
   await bridge.request("page.pointer", {
     tabId: tabA.id,
