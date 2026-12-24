@@ -51,6 +51,14 @@ and replaces its token. A name that another paired browser holds is refused.
   tokens, JWTs, URL auth parameters, and high-entropy secrets are redacted by
   default across snapshots, page text, eval output, dialogs, console logs, and
   network output unless `--reveal` is passed.
+- A tab that a session opened is refused to other sessions and to calls with no
+  session: reading, acting, navigating, activating, grouping, and closing. The
+  error names the tab id only, not the other session or what is in the tab. See
+  [who can use which tab](cli.md#who-can-use-which-tab). The popup and your own
+  clicks still reach every tab.
+- Tab ownership survives a service worker restart. Reloading the extension or
+  restarting the browser clears it, and tabs that stay open then belong to no
+  session.
 - Local file uploads (`tabsmith upload`) validate every path via `realpath`
   against `TABSMITH_UPLOAD_DIRS` (defaulting to `~/.local/share/tabsmith/uploads`,
   `~/Downloads`, and the current working directory when not `/` or `$HOME`).
@@ -58,6 +66,10 @@ and replaces its token. A name that another paired browser holds is refused.
   debugger sessions), per-tab and **Close all** controls for agent tabs, and
   **Unpair** (with inline confirmation; clears pairing credential and detaches
   all tabs).
+
+Session names are not secrets. They keep cooperating agents out of each other's
+tabs, but any local process that can call the daemon can use any session name,
+list every tab by leaving the session out, or run `close --all --force`.
 
 Same-user malware can still read the token file. This is not a sandbox. Connect
 only the browser profile you are willing to expose to local agents, and

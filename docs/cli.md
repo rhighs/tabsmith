@@ -34,7 +34,7 @@ tabsmith close --tab "$T"
 | `pair` | Generate a one-time pairing code and wait for Chrome to pair |
 | `tabs [--agent] [--filter s] [--limit n]` | List open tabs with ids, groups, active marker, and `[yours]`/`[agent]` tags |
 | `open <url...> [--active] [--keep-open] [--id]` | Open URL(s) in background agent tabs (`--id` prints tab IDs only) |
-| `close [--tab n \| --tabs n,m \| --all] [--force]` | Close one tab, several tabs, or session agent tabs |
+| `close [--tab n \| --tabs n,m \| --all] [--force]` | Close one tab, several tabs, or agent tabs (see [who can use which tab](#who-can-use-which-tab)) |
 | `group [--tab n]` | Move a tab into the `Tabsmith` tab group |
 | `activate [--tab n]` | Bring a tab and its Chrome window to the foreground |
 | `snapshot [--scope css] [--filter s] [--limit n] [--diff] [--ax] [--boxes]` | Interactive elements, incremental `--diff`, or CDP accessibility tree (`--ax`) |
@@ -57,9 +57,29 @@ tabsmith close --tab "$T"
 
 ## Parallel agents, sessions, and focus
 
-- Pass `--session <id>` (or set `TABSMITH_SESSION`) so parallel agents isolate their own tab ownership.
+- Pass the same `--session <id>` on every call (or set `TABSMITH_SESSION`) so parallel agents keep to their own tabs.
 - `open` opens tabs in the background (`active: false`) inside a single yellow `Tabsmith` group per window so agent work never steals your focus.
 - Actions on the same tab run sequentially in a per-tab queue; actions on different tabs run concurrently.
 - Background tabs receive CDP focus emulation (`Emulation.setFocusEmulationEnabled`), so clicks, typing, scrolling, snapshots, `eval`, and screenshots work without switching the active tab.
 - Only actions touching the OS clipboard need temporary tab activation (`--clipboard`), serialized under a global clipboard lock. Prefer `copy --out <file>` to read element values without touching the clipboard.
 - Attached debugger sessions detach automatically after 60s of inactivity (swept by MV3 alarm even across service-worker sleep).
+
+### Who can use which tab
+
+A tab opened with `--session a` belongs to session `a`, and so does every tab opened from it.
+
+```bash
+T=$(tabsmith open https://example.com --session a --id)
+tabsmith text --tab "$T" --session a
+tabsmith text --tab "$T" --session b
+```
+
+The last call fails with `tab 12 belongs to another session; open a new tab or use one of your own`.
+
+- Every command that takes `--tab` or `--tabs` is refused on another session's tab. A call with no session is refused on every session's tab.
+- Without `--tab`, a session that never opened a tab falls back to the active tab. That is refused too when the active tab belongs to another session.
+- Tabs that no session owns, such as your own tabs and tabs opened without `--session`, work for every call.
+- `tabs --session b` leaves out tabs that other sessions own. `tabs` with no session lists every tab.
+- `snapshot`, `text`, `console`, `network`, and `screenshot` with `--tabs` report the error for the refused tab and still return the others.
+- `close --tabs` closes nothing if one of the tabs belongs to another session. `--force` does not change that.
+- `close --all` with a session closes that session's tabs, with or without `--force`. With no session it closes agent tabs that no session owns, except those opened with `--keep-open`. `close --all --force` with no session closes every agent tab, including tabs that sessions own.
