@@ -62,4 +62,22 @@ Verify the full setup:
 tabsmith doctor
 ```
 
+## Pair a second browser or profile
+
+Load the extension in the second Chrome profile or browser as above. Then ask for a code with a name, and paste it into the popup there:
+
+```bash
+tabsmith pair --name personal
+tabsmith browsers
+```
+
+The first browser stays paired. Pick one with `--browser personal`, or set `TABSMITH_BROWSER=personal` for a whole shell. With several browsers paired, a call with a tab id needs one of the two:
+
+```bash
+T=$(tabsmith open https://example.com --browser personal --id)
+tabsmith snapshot --tab "$T" --browser personal
+```
+
+`tabsmith browsers remove personal` unpairs it again.
+
 Next, see [CLI reference](cli.md).

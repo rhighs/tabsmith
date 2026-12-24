@@ -1,21 +1,36 @@
 import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
-import { isStaleExtension } from "./bridge.ts"
-import type { ChannelStatus, PromiseBrowserChannel } from "./channel.ts"
+import { type BrowserStatus, type ExtensionInfo, isStaleExtension } from "./bridge.ts"
+import { BROWSER_NAME_RULE, isBrowserName } from "./bridge-protocol.ts"
+import { type ChannelStatus, type ManagedBrowserChannel, oldDaemonMessage } from "./channel.ts"
 import { type ParsedArgs, stringFlag } from "./cli-args.ts"
-import { defaultSessionId, diskExtensionVersion } from "./config.ts"
+import { defaultBrowser, defaultSessionId, diskExtensionVersion } from "./config.ts"
 import { createBridgeChannel } from "./runtime.ts"
 import type { ToolResult } from "./tools.ts"
 import * as browser from "./tools.ts"
 
-export const openChannel = (
-  options: { readonly proxyOnly?: boolean; readonly verbose?: boolean } = {},
-): Promise<PromiseBrowserChannel> =>
-  createBridgeChannel({
+const validName = (name: string | undefined): string | undefined => {
+  if (name !== undefined && !isBrowserName(name)) {
+    throw new Error(`invalid browser name "${name}": ${BROWSER_NAME_RULE}`)
+  }
+  return name
+}
+
+export const browserFromFlags = (flags: ParsedArgs["flags"]): string | undefined =>
+  validName(stringFlag(flags, "browser") ?? defaultBrowser())
+
+export const openChannel = async (
+  flags: ParsedArgs["flags"],
+  options: { readonly proxyOnly?: boolean } = {},
+): Promise<ManagedBrowserChannel> => {
+  const name = browserFromFlags(flags)
+  return createBridgeChannel({
     proxyOnly: options.proxyOnly ?? true,
-    verbose: options.verbose === true,
+    verbose: flags.verbose === true,
+    ...(name === undefined ? {} : { browser: name }),
   })
+}
 
 export const sessionFromFlags = (flags: ParsedArgs["flags"]): string | undefined =>
   stringFlag(flags, "session") ?? defaultSessionId()
@@ -54,14 +69,21 @@ export const failCommand = (message: string): number => {
   return 1
 }
 
+const failWith = (message: string, json: boolean): number => {
+  if (!json) {
+    return failCommand(message)
+  }
+  console.log(JSON.stringify({ ok: false, error: message }, null, 2))
+  return 1
+}
+
 export const withTool = async (
   flags: ParsedArgs["flags"],
   action: (state: browser.ToolState) => Promise<ToolResult>,
 ): Promise<number> => {
   const json = flags.json === true
-  const verbose = flags.verbose === true
   const sessionId = sessionFromFlags(flags)
-  const channel = await openChannel({ proxyOnly: true, verbose })
+  const channel = await openChannel(flags)
   try {
     return printResult(await action({ channel, sessionId }), json)
   } finally {
@@ -120,9 +142,8 @@ export const withObservedTool = async (
   action: (state: browser.ToolState) => Promise<ToolResult>,
 ): Promise<number> => {
   const json = flags.json === true
-  const verbose = flags.verbose === true
   const sessionId = sessionFromFlags(flags)
-  const channel = await openChannel({ proxyOnly: true, verbose })
+  const channel = await openChannel(flags)
   try {
     const result = await action({ channel, sessionId })
     if (json) {
@@ -144,16 +165,66 @@ export const withObservedTool = async (
   }
 }
 
-export const formatStatusLines = (value: ChannelStatus, diskVersion: string): string[] => {
-  const loadedVersion = value.extension?.versionName ?? value.extension?.version
-  const stale =
-    value.mode !== "unavailable" &&
-    value.connected &&
-    isStaleExtension(value.extension, diskVersion)
-  const lines: string[] = [`mode: ${value.mode}`, `port: ${value.port}`]
-  if (value.owner) {
-    lines.push(`daemon pid: ${value.owner.pid}`)
+const loadedVersionOf = (extension: ExtensionInfo | undefined): string | undefined =>
+  extension?.versionName ?? extension?.version
+
+const isStale = (
+  entry: { readonly connected: boolean; readonly extension?: ExtensionInfo | undefined },
+  diskVersion: string,
+): boolean => entry.connected && isStaleExtension(entry.extension, diskVersion)
+
+export const hasSeveralBrowsers = (status: ChannelStatus): boolean =>
+  (status.browsers?.length ?? 0) > 1
+
+export const shownBrowsers = (
+  status: ChannelStatus,
+  name: string | undefined,
+): readonly BrowserStatus[] =>
+  (status.browsers ?? []).filter((entry) => name === undefined || entry.name === name)
+
+export const unknownBrowser = (
+  status: ChannelStatus,
+  name: string | undefined,
+): string | undefined => {
+  if (name === undefined || status.mode === "unavailable") {
+    return
   }
+  if (status.browsers === undefined) {
+    return oldDaemonMessage(status.port)
+  }
+  if (shownBrowsers(status, name).length > 0) {
+    return
+  }
+  const known = status.browsers.map((entry) => entry.name).join(", ")
+  return `no paired browser is named ${name}; ${known ? `paired browsers: ${known}` : "run tabsmith pair to pair one"}`
+}
+
+export const browserHealth = (
+  entry: BrowserStatus,
+  diskVersion: string,
+): { readonly ok: boolean; readonly detail: string } => {
+  if (!entry.connected) {
+    return {
+      ok: false,
+      detail: `paired but not connected; open ${entry.name} and click Reconnect in Tabsmith Browser Bridge`,
+    }
+  }
+  const loadedVersion = loadedVersionOf(entry.extension)
+  if (isStale(entry, diskVersion)) {
+    return {
+      ok: false,
+      detail: `stale extension (loaded ${loadedVersion ?? "unknown"}, disk ${diskVersion}); run tabsmith extension reload --browser ${entry.name}`,
+    }
+  }
+  return {
+    ok: true,
+    detail: `connected (${loadedVersion === undefined ? "version unknown" : `v${loadedVersion}`})`,
+  }
+}
+
+const extensionLines = (value: ChannelStatus, diskVersion: string): string[] => {
+  const loadedVersion = loadedVersionOf(value.extension)
+  const lines: string[] = []
   if (value.mode === "unavailable") {
     lines.push("extension: unknown (daemon not running)")
   } else {
@@ -164,7 +235,7 @@ export const formatStatusLines = (value: ChannelStatus, diskVersion: string): st
     lines.push(`extension loaded version: ${loadedVersion}`)
   }
   lines.push(`extension disk version: ${diskVersion}`)
-  if (stale) {
+  if (isStale(value, diskVersion)) {
     lines.push(
       `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion}; run tabsmith extension reload or reload at chrome://extensions`,
     )
@@ -175,6 +246,26 @@ export const formatStatusLines = (value: ChannelStatus, diskVersion: string): st
     lines.push("hint: run tabsmith pair or click Connect in Tabsmith Browser Bridge")
   } else if (!value.connected) {
     lines.push("hint: check Chrome is open and click Reconnect in Tabsmith Browser Bridge")
+  }
+  return lines
+}
+
+export const formatStatusLines = (
+  value: ChannelStatus,
+  diskVersion: string,
+  name?: string,
+): string[] => {
+  const lines: string[] = [`mode: ${value.mode}`, `port: ${value.port}`]
+  if (value.owner) {
+    lines.push(`daemon pid: ${value.owner.pid}`)
+  }
+  if (hasSeveralBrowsers(value)) {
+    lines.push(`extension disk version: ${diskVersion}`)
+    for (const entry of shownBrowsers(value, name)) {
+      lines.push(`browser ${entry.name}: ${browserHealth(entry, diskVersion).detail}`)
+    }
+  } else {
+    lines.push(...extensionLines(value, diskVersion))
   }
   if (value.error) {
     lines.push(`error: ${value.error}`)
@@ -187,54 +278,136 @@ export const formatStatusLines = (value: ChannelStatus, diskVersion: string): st
 
 export const printStatus = async (flags: ParsedArgs["flags"]): Promise<number> => {
   const json = flags.json === true
-  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
+  const name = browserFromFlags(flags)
+  const channel = await openChannel(flags)
   try {
     const value = await channel.status()
     const diskVersion = diskExtensionVersion()
-    const loadedVersion = value.extension?.versionName ?? value.extension?.version
-    const stale =
-      value.mode !== "unavailable" &&
-      value.connected &&
-      isStaleExtension(value.extension, diskVersion)
+    const unknown = unknownBrowser(value, name)
+    if (unknown !== undefined) {
+      return failWith(unknown, json)
+    }
+    const named = name === undefined ? undefined : shownBrowsers(value, name)[0]
+    const shown = named
+      ? { ...value, connected: named.connected, extension: named.extension, browsers: [named] }
+      : value
     if (json) {
+      const browsers = shown.browsers?.map((entry) => ({
+        ...entry,
+        stale: isStale(entry, diskVersion),
+      }))
       console.log(
         JSON.stringify(
           {
-            ...value,
+            ...shown,
+            browsers,
             diskVersion,
-            stale,
-            ...(loadedVersion === undefined ? {} : { loadedVersion }),
+            stale: browsers?.some((entry) => entry.stale) ?? isStale(shown, diskVersion),
+            loadedVersion: loadedVersionOf(shown.extension),
           },
           null,
           2,
         ),
       )
-      return value.connected ? 0 : 1
+      return shown.connected ? 0 : 1
     }
-    for (const line of formatStatusLines(value, diskVersion)) {
+    for (const line of formatStatusLines(value, diskVersion, name)) {
       console.log(line)
     }
-    return value.connected ? 0 : 1
+    return shown.connected ? 0 : 1
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }
 }
 
+const describeBrowser = (entry: BrowserStatus, diskVersion: string) => ({
+  name: entry.name,
+  connected: entry.connected,
+  pairedAt: entry.pairedAt,
+  browser: entry.extension?.browser,
+  loadedVersion: loadedVersionOf(entry.extension),
+  stale: isStale(entry, diskVersion),
+})
+
+export const listBrowsers = async (flags: ParsedArgs["flags"]): Promise<number> => {
+  const json = flags.json === true
+  const channel = await openChannel(flags)
+  try {
+    const value = await channel.status()
+    if (value.mode === "unavailable") {
+      return failWith(
+        `${value.error ?? "no running bridge daemon"}; start it with tabsmith service start or tabsmith daemon`,
+        json,
+      )
+    }
+    if (value.browsers === undefined) {
+      return failWith(value.error ?? oldDaemonMessage(value.port), json)
+    }
+    const diskVersion = diskExtensionVersion()
+    const rows = value.browsers.map((entry) => describeBrowser(entry, diskVersion))
+    if (json) {
+      console.log(JSON.stringify({ ok: true, browsers: rows }, null, 2))
+      return 0
+    }
+    if (rows.length === 0) {
+      console.log("No browser is paired. Run tabsmith pair to pair one.")
+    }
+    for (const row of rows) {
+      const version = row.loadedVersion === undefined ? [] : [`v${row.loadedVersion}`]
+      const stale = row.stale ? [`stale (disk v${diskVersion})`] : []
+      const parts = [row.connected ? "connected" : "not connected", ...version, ...stale]
+      console.log(`${row.name}: ${[...parts, ...(row.browser ? [row.browser] : [])].join(", ")}`)
+    }
+    return 0
+  } finally {
+    await bestEffort("releasing the browser bridge", () => channel.stop())
+  }
+}
+
+export const removeBrowser = async (flags: ParsedArgs["flags"], name: string): Promise<number> => {
+  const json = flags.json === true
+  const channel = await openChannel(flags)
+  try {
+    await channel.unpair(name)
+    console.log(json ? JSON.stringify({ ok: true, browser: name }, null, 2) : `Unpaired ${name}.`)
+    return 0
+  } catch (error) {
+    return failWith(error instanceof Error ? error.message : String(error), json)
+  } finally {
+    await bestEffort("releasing the browser bridge", () => channel.stop())
+  }
+}
+
+const isNewPairing = (
+  before: ChannelStatus,
+  now: ChannelStatus,
+  name: string | undefined,
+): boolean => {
+  if (before.browsers === undefined) {
+    return now.connected && (now.pairGeneration ?? 0) > (before.pairGeneration ?? 0)
+  }
+  const pairedAt = new Map(before.browsers.map((entry) => [entry.name, entry.pairedAt]))
+  return shownBrowsers(now, name).some(
+    (entry) => entry.connected && entry.pairedAt !== pairedAt.get(entry.name),
+  )
+}
+
 export const runPair = async (flags: ParsedArgs["flags"]): Promise<number> => {
-  const channel = await openChannel({ proxyOnly: false, verbose: flags.verbose === true })
+  const name = validName(stringFlag(flags, "name"))
+  const channel = await openChannel(flags, { proxyOnly: false })
   try {
     const before = await channel.status()
-    const initialGen = before.pairGeneration ?? 0
-    const { code, expiresAt } = await channel.pair()
+    if (before.mode === "unavailable") {
+      return failCommand(before.error ?? "the browser bridge is unavailable")
+    }
+    const { code, expiresAt } = await channel.pair(name)
     const seconds = Math.max(0, Math.round((expiresAt - Date.now()) / 1000))
     console.log(`Pairing code: ${code}`)
     console.log(
       `Valid for ${seconds}s. Open the Tabsmith Browser Bridge extension, paste it, and click Pair.`,
     )
     for (let i = 0; i < seconds; i += 1) {
-      const value = await channel.status()
-      const currentGen = value.pairGeneration ?? 0
-      if (value.connected && value.paired && currentGen > initialGen) {
+      if (isNewPairing(before, await channel.status(), name)) {
         console.log("Paired. The extension is connected.")
         return 0
       }
@@ -264,7 +437,7 @@ export const runCopy = async (
     return withTool(flags, (state) => browser.copy(state, { tabId, ref, selector, out }))
   }
   const sessionId = sessionFromFlags(flags)
-  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
+  const channel = await openChannel(flags)
   try {
     const fetched = await browser.copyRaw({ channel, sessionId }, { tabId, ref, selector })
     process.stdout.write(fetched.value)
@@ -280,16 +453,24 @@ export const runCopy = async (
 
 export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<number> => {
   const json = flags.json === true
-  const channel = await openChannel({ proxyOnly: true, verbose: flags.verbose === true })
+  const name = browserFromFlags(flags)
+  const channel = await openChannel(flags)
   try {
+    const { browsers = [] } = await channel.status()
+    const target = name ?? (browsers.find((entry) => entry.connected) ?? browsers[0])?.name
+    const isConnected = async (): Promise<boolean> => {
+      const current = await channel.status()
+      return target === undefined
+        ? current.connected
+        : shownBrowsers(current, target).some((entry) => entry.connected)
+    }
     await channel.request("extension.reload")
     let sawDrop = false
     let reconnected = false
     const deadline = Date.now() + 6_000
     while (Date.now() < deadline) {
       await Bun.sleep(150)
-      const current = await channel.status()
-      if (!current.connected) {
+      if (!(await isConnected())) {
         sawDrop = true
       } else if (sawDrop) {
         reconnected = true
@@ -297,7 +478,7 @@ export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<numbe
       }
     }
     if (!reconnected) {
-      reconnected = (await channel.status()).connected
+      reconnected = await isConnected()
     }
     if (json) {
       console.log(JSON.stringify({ ok: true, reconnected }, null, 2))
@@ -311,12 +492,7 @@ export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<numbe
     return 0
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    if (json) {
-      console.log(JSON.stringify({ ok: false, error: message }, null, 2))
-    } else {
-      console.error(`error: cannot reload the extension: ${message}`)
-    }
-    return 1
+    return failWith(json ? message : `cannot reload the extension: ${message}`, json)
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }

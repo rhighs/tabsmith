@@ -27,6 +27,11 @@ export function defaultSessionId(): string | undefined {
   return raw && raw.length > 0 ? raw : undefined
 }
 
+export function defaultBrowser(): string | undefined {
+  const raw = process.env.TABSMITH_BROWSER?.trim()
+  return raw && raw.length > 0 ? raw : undefined
+}
+
 export function dataDir(): string {
   const override = process.env.TABSMITH_DATA_DIR
   if (override) {

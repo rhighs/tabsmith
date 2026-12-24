@@ -29,9 +29,11 @@ tabsmith close --tab "$T"
 | --- | --- |
 | `daemon` | Run the local bridge daemon on `127.0.0.1:47389` |
 | `service [install\|start\|stop\|restart\|uninstall\|status]` | Manage the macOS launchd daemon |
-| `doctor` | Check binary freshness, launchd state, plist validity, daemon, and extension health |
-| `status` | Bridge and extension state, loaded vs on-disk version, recent activity |
-| `pair` | Generate a one-time pairing code and wait for Chrome to pair |
+| `doctor` | Check binary freshness, launchd state, plist validity, daemon, and extension health, per browser when several are paired |
+| `status` | Bridge and extension state, loaded vs on-disk version, recent activity, per browser when several are paired |
+| `pair [--name name]` | Generate a one-time pairing code and wait for that pairing. `--name` names the browser |
+| `browsers` | List every paired browser: name, connected or not, loaded version, and browser |
+| `browsers remove <name>` | Unpair one browser. The others stay paired and connected |
 | `tabs [--agent] [--filter s] [--limit n]` | List open tabs with ids, groups, active marker, and `[yours]`/`[agent]` tags |
 | `open <url...> [--active] [--keep-open] [--id]` | Open URL(s) in background agent tabs (`--id` prints tab IDs only) |
 | `close [--tab n \| --tabs n,m \| --all] [--force]` | Close one tab, several tabs, or agent tabs (see [who can use which tab](#who-can-use-which-tab)) |
@@ -54,6 +56,26 @@ tabsmith close --tab "$T"
 | `screenshot [--annotate] [--full-page] [--ref e1 \| --selector css] [--format png\|jpeg\|webp] [--quality n] [--out file\|-]` | Capture tab(s) as image with viewport/DPR metadata |
 | `viewport [--width n --height n] [--dpr n] [--mobile] [--color-scheme dark\|light\|none] [--reset]` | Emulate viewport size, DPR, mobile mode, or color scheme |
 | `extension <reload\|path>` | Reload the extension service worker or print its unpacked path |
+
+## Several browsers
+
+One daemon keeps several browsers and Chrome profiles connected. Each one has a name of 1 to 32 lowercase letters, digits, or hyphens.
+
+```bash
+tabsmith pair --name personal
+tabsmith browsers
+tabsmith tabs --browser personal
+export TABSMITH_BROWSER=personal
+tabsmith tabs
+tabsmith browsers remove personal
+```
+
+- `--browser <name>` works on every command that talks to a browser. `TABSMITH_BROWSER` sets the default, and the flag wins. An unknown name exits `1` and lists the paired names.
+- With no name and one browser connected, that one is used. With more than one connected, the call fails and lists the names.
+- With several browsers paired, a call with `--tab` or `--tabs` needs `--browser` or `TABSMITH_BROWSER`, even when only one browser is connected. Two browsers can use the same tab id.
+- `status` exits `0` when at least one of the browsers it shows is connected. `doctor` fails when any of them is stale or not connected. Add `--browser <name>` to check just one.
+- `extension reload` reloads one browser and waits for that one to come back.
+- `pair`, `browsers`, and `browsers remove` do not use `--browser`. `TABSMITH_BROWSER` is read by the CLI only, never by the daemon.
 
 ## Parallel agents, sessions, and focus
 
