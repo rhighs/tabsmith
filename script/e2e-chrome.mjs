@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url"
 import { createBridge } from "../src/bridge.ts"
 import * as browser from "../src/tools.ts"
 
-const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+const CHROME =
+  process.env.E2E_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+const CHROME_ARGS = (process.env.E2E_CHROME_ARGS ?? "").split(" ").filter(Boolean)
 const PORT = Number(process.env.E2E_PORT ?? 47389)
 const EXTENSION_DIR = fileURLToPath(new URL("../extension", import.meta.url))
 const EXTENSION_ID = "moobnapcoklddmjmhbgpmpibpmjfimdd"
@@ -484,6 +486,7 @@ const chrome = spawn(
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-component-update",
+    ...CHROME_ARGS,
     "about:blank",
   ],
   { stdio: ["ignore", "ignore", "pipe"] },
