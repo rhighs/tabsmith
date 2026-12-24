@@ -165,8 +165,13 @@ export const withObservedTool = async (
   }
 }
 
-const loadedVersionOf = (extension: ExtensionInfo | undefined): string | undefined =>
+export const loadedVersionOf = (extension: ExtensionInfo | undefined): string | undefined =>
   extension?.versionName ?? extension?.version
+
+export const staleDetail = (loadedVersion: string | undefined, diskVersion: string): string =>
+  loadedVersion === diskVersion
+    ? `loaded an older build of ${diskVersion}`
+    : `loaded ${loadedVersion ?? "unknown"}, disk ${diskVersion}`
 
 const isStale = (
   entry: { readonly connected: boolean; readonly extension?: ExtensionInfo | undefined },
@@ -213,7 +218,7 @@ export const browserHealth = (
   if (isStale(entry, diskVersion)) {
     return {
       ok: false,
-      detail: `stale extension (loaded ${loadedVersion ?? "unknown"}, disk ${diskVersion}); run tabsmith extension reload --browser ${entry.name}`,
+      detail: `stale extension (${staleDetail(loadedVersion, diskVersion)}); run tabsmith extension reload --browser ${entry.name}`,
     }
   }
   return {
@@ -237,7 +242,7 @@ const extensionLines = (value: ChannelStatus, diskVersion: string): string[] => 
   lines.push(`extension disk version: ${diskVersion}`)
   if (isStale(value, diskVersion)) {
     lines.push(
-      `stale: loaded ${loadedVersion ?? "unknown"} != disk ${diskVersion}; run tabsmith extension reload or reload at chrome://extensions`,
+      `stale: ${staleDetail(loadedVersion, diskVersion)}; run tabsmith extension reload or reload at chrome://extensions`,
     )
   }
   if (value.mode === "unavailable") {
@@ -354,7 +359,7 @@ export const listBrowsers = async (flags: ParsedArgs["flags"]): Promise<number> 
     }
     for (const row of rows) {
       const version = row.loadedVersion === undefined ? [] : [`v${row.loadedVersion}`]
-      const stale = row.stale ? [`stale (disk v${diskVersion})`] : []
+      const stale = row.stale ? [`stale (${staleDetail(row.loadedVersion, diskVersion)})`] : []
       const parts = [row.connected ? "connected" : "not connected", ...version, ...stale]
       console.log(`${row.name}: ${[...parts, ...(row.browser ? [row.browser] : [])].join(", ")}`)
     }

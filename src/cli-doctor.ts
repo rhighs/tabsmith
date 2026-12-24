@@ -8,8 +8,10 @@ import {
   browserFromFlags,
   browserHealth,
   hasSeveralBrowsers,
+  loadedVersionOf,
   openChannel,
   shownBrowsers,
+  staleDetail,
   unknownBrowser,
 } from "./cli-commands.ts"
 import {
@@ -68,7 +70,7 @@ export const doctorChannelChecks = (
     ]
   }
 
-  const loadedVersion = status.extension?.versionName ?? status.extension?.version
+  const loadedVersion = loadedVersionOf(status.extension)
   const staleExt = status.connected && isStaleExtension(status.extension, diskVersion)
   return [
     daemon,
@@ -80,7 +82,7 @@ export const doctorChannelChecks = (
         : !status.connected
           ? "paired but not connected; open Chrome and click Reconnect in Tabsmith Browser Bridge"
           : staleExt
-            ? `stale loaded extension (${loadedVersion ?? "unknown"} != ${diskVersion}); run tabsmith extension reload`
+            ? `stale extension (${staleDetail(loadedVersion, diskVersion)}); run tabsmith extension reload`
             : `connected (v${loadedVersion ?? diskVersion})`,
     },
   ]

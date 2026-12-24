@@ -160,12 +160,12 @@ describe("cli-state", () => {
       {
         name: "extension",
         ok: false,
-        detail: `stale loaded extension (0.4.1 != ${DISK_VERSION}); run tabsmith extension reload`,
+        detail: `stale extension (loaded 0.4.1, disk ${DISK_VERSION}); run tabsmith extension reload`,
       },
     ])
     expect(checks.map(formatCheckItem)).toEqual([
       "ok daemon: reachable on 127.0.0.1:47389 (pid 3456)",
-      `FAIL extension: stale loaded extension (0.4.1 != ${DISK_VERSION}); run tabsmith extension reload`,
+      `FAIL extension: stale extension (loaded 0.4.1, disk ${DISK_VERSION}); run tabsmith extension reload`,
     ])
 
     const lines = formatStatusLines(status, DISK_VERSION)
@@ -177,9 +177,29 @@ describe("cli-state", () => {
       "paired: yes",
       "extension loaded version: 0.4.1",
       `extension disk version: ${DISK_VERSION}`,
-      `stale: loaded 0.4.1 != disk ${DISK_VERSION}; run tabsmith extension reload or reload at chrome://extensions`,
+      `stale: loaded 0.4.1, disk ${DISK_VERSION}; run tabsmith extension reload or reload at chrome://extensions`,
       "event: extension authenticated",
     ])
+  })
+
+  test("an older build with the same version is called an older build, not a version mismatch", () => {
+    const status: ChannelStatus = {
+      mode: "proxy",
+      port: 47389,
+      connected: true,
+      paired: true,
+      extension: { version: DISK_VERSION, capabilities: ["page.text"] },
+      events: [],
+    }
+
+    expect(doctorChannelChecks(status, DISK_VERSION).at(-1)).toEqual({
+      name: "extension",
+      ok: false,
+      detail: `stale extension (loaded an older build of ${DISK_VERSION}); run tabsmith extension reload`,
+    })
+    expect(formatStatusLines(status, DISK_VERSION)).toContain(
+      `stale: loaded an older build of ${DISK_VERSION}; run tabsmith extension reload or reload at chrome://extensions`,
+    )
   })
 
   test("connected up-to-date extension passes doctor and limits status events to last 6", () => {
