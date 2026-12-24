@@ -10,9 +10,9 @@ One gate runs Biome formatting and lint, the `ast-grep` zero-comment scan, stric
 bun run e2e:chrome
 ```
 
-The acceptance run loads the extension into a throwaway Chrome profile, pairs and names it on the local approval page, unpairs it from the popup, and exercises snapshots, pointer actions, form fills, batches, native JS dialogs, console and network telemetry, scrolling, native `<select>` controls, history navigation, parallel sessions, tab ownership across sessions, tab auto-close, and recovery after a service restart and a service worker stop.
+The acceptance run loads the extension into a throwaway Chrome profile, pairs and names it on the local approval page, unpairs it from the popup, and exercises snapshots, pointer actions, form fills, batches, native JS dialogs, console and network telemetry, scrolling, native `<select>` controls, history navigation, parallel sessions, tab ownership across sessions, tab auto-close, the agent pointer, and recovery after a service restart and a service worker stop.
 
-It starts Google Chrome from `/Applications` by default. Set `E2E_CHROME` to run another Chromium binary, `E2E_CHROME_ARGS` to add space-separated browser flags, and `E2E_PORT` to move the bridge off port 47389.
+It starts Google Chrome from `/Applications` by default. Set `E2E_CHROME` to run another Chromium binary, `E2E_CHROME_ARGS` to add space-separated browser flags, and `E2E_PORT` to move the bridge off port 47389. Set `E2E_SHOTS` to a folder to keep the screenshots of the agent pointer.
 
 The repository follows the Superaligned guideline catalog. The scopes, ceilings, and current debt are in [guidelines.md](guidelines.md).
 

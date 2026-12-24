@@ -4,6 +4,36 @@ const REF_PATTERN = /^e\d{1,5}$/
 
 const cleanLabel = (source) => `String(${source}).split(" ").filter(Boolean).join(" ").slice(0, 60)`
 
+export const FRAME_OFFSET = `(frames) => {
+  let x = 0
+  let y = 0
+  for (const frame of frames) {
+    const fr = frame.getBoundingClientRect()
+    const st = (frame.ownerDocument?.defaultView || window).getComputedStyle(frame)
+    x += fr.left + (frame.clientLeft || 0) + (Number.parseFloat(st.paddingLeft) || 0)
+    y += fr.top + (frame.clientTop || 0) + (Number.parseFloat(st.paddingTop) || 0)
+  }
+  return { x, y }
+}`
+
+export const VISIBLE_CENTER = `(el, frames) => {
+  const middle = (start, end, max) => {
+    const clamp = (n) => Math.min(Math.max(n, 0), max)
+    return Math.round((clamp(start) + clamp(end)) / 2)
+  }
+  try {
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return null
+    const offset = (${FRAME_OFFSET})(frames)
+    return {
+      x: middle(r.left + offset.x, r.right + offset.x, window.innerWidth),
+      y: middle(r.top + offset.y, r.bottom + offset.y, window.innerHeight),
+    }
+  } catch {
+    return null
+  }
+}`
+
 export function extractTarget(params) {
   const preferInput = Boolean(params?.preferInput)
   if (typeof params?.ref === "string") {
@@ -253,15 +283,15 @@ async function resolveActiveElement(target) {
 }
 
 export async function focusTarget(tabId, target) {
-  if (!target) {
-    return true
-  }
   const finderExpr = await resolveExpression(target)
-  return Boolean(
-    await evaluate(
-      tabId,
-      `(() => { const found = ${finderExpr}; if (!found || !found.el) return false; if (typeof found.el.focus === "function") found.el.focus(); return true })()`,
-    ),
+  return evaluate(
+    tabId,
+    `(() => {
+      const found = ${finderExpr}
+      if (!found || !found.el) return null
+      if (typeof found.el.focus === "function") found.el.focus()
+      return { center: (${VISIBLE_CENTER})(found.el, found.frames || []) }
+    })()`,
   )
 }
 

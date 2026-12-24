@@ -50,7 +50,7 @@ function clampWaitFor(raw, remainingMs) {
 }
 
 async function runSingleStep(tab, step, options) {
-  const { remainingMs, navigateTab } = options
+  const { remainingMs, navigateTab, sessionId } = options
   const kind = step?.kind
   switch (kind) {
     case "click":
@@ -77,6 +77,7 @@ async function runSingleStep(tab, step, options) {
         dragTo: step.dragTo,
         dialog: step.dialog,
         dialogPrompt: step.dialogPrompt,
+        sessionId,
       })
       return {
         x: res.x,
@@ -121,6 +122,7 @@ async function runSingleStep(tab, step, options) {
         clipboard: step.clipboard,
         dialog: step.dialog,
         dialogPrompt: step.dialogPrompt,
+        sessionId,
       })
       return {
         target: res.target,
@@ -140,6 +142,7 @@ async function runSingleStep(tab, step, options) {
         repeat: step.repeat,
         dialog: step.dialog,
         dialogPrompt: step.dialogPrompt,
+        sessionId,
       })
       return {
         key: res.key,
@@ -196,6 +199,7 @@ async function runSingleStep(tab, step, options) {
           amount: step.amount,
           intoView: step.intoView,
           wheel: step.wheel,
+          sessionId,
         },
         target,
       )
@@ -272,7 +276,11 @@ export async function runBatch(tab, params, navigateTab) {
         }
       }
       try {
-        const outcome = await runSingleStep(tab, step, { remainingMs, navigateTab })
+        const outcome = await runSingleStep(tab, step, {
+          remainingMs,
+          navigateTab,
+          sessionId: params?.sessionId,
+        })
         results.push({ index, kind: step.kind, ok: true, ...outcome })
         if (outcome.dialog?.pending) {
           if (index < steps.length - 1) {

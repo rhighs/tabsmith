@@ -1,3 +1,4 @@
+import { followScreen, forgetCursor, markWorking, removeCursor } from "./cursor.js"
 import { clearDialogState, hasPendingDialog, onDialogClosed, onDialogOpening } from "./dialogs.js"
 import {
   clearTelemetry,
@@ -10,15 +11,16 @@ import {
   recordNetworkResponse,
 } from "./telemetry.js"
 
+export { injectedScript } from "./injected-script.js"
+
 export const attached = new Set()
 
-const ATTACHED_AT_KEY = "tabsmithAttachedAt"
+const ATTACHED_AT_PREFIX = "tabsmithAttachedAt:"
 const inflightByTab = new Map()
 const activeOpsByTab = new Map()
 const idleTimersByTab = new Map()
 const pendingDetachByTab = new Map()
 const pendingAttachByTab = new Map()
-const scriptCache = new Map()
 const MAX_REQUEST_AGE_MS = 5_000
 let idleDetachMs = 60_000
 let clipboardTail = Promise.resolve()
@@ -39,54 +41,35 @@ function enhanceDebuggerError(tabId, error) {
   return error instanceof Error ? error : new Error(message)
 }
 
+const attachedAtKey = (tabId) => `${ATTACHED_AT_PREFIX}${tabId}`
+
 async function recordAttachedTimestamp(tabId) {
-  if (!chrome.storage?.session) {
-    return
-  }
-  try {
-    const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
-    const map =
-      stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object"
-        ? { ...stored[ATTACHED_AT_KEY] }
-        : {}
-    map[String(tabId)] = Date.now()
-    await chrome.storage.session.set({ [ATTACHED_AT_KEY]: map })
-  } catch {
-    return
-  }
+  await chrome.storage?.session?.set({ [attachedAtKey(tabId)]: Date.now() }).catch(() => undefined)
 }
 
 async function removeAttachedTimestamp(tabId) {
-  if (!chrome.storage?.session) {
-    return
-  }
-  try {
-    const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
-    const map =
-      stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object"
-        ? { ...stored[ATTACHED_AT_KEY] }
-        : null
-    if (!map || !(String(tabId) in map)) {
-      return
-    }
-    delete map[String(tabId)]
-    await chrome.storage.session.set({ [ATTACHED_AT_KEY]: map })
-  } catch {
-    return
-  }
+  await chrome.storage?.session?.remove(attachedAtKey(tabId)).catch(() => undefined)
+}
+
+async function attachedTimestamps() {
+  const stored = await chrome.storage?.session?.get(null).catch(() => undefined)
+  return new Map(
+    Object.entries(stored ?? {})
+      .filter(([key]) => key.startsWith(ATTACHED_AT_PREFIX))
+      .map(([key, at]) => [Number(key.slice(ATTACHED_AT_PREFIX.length)), at]),
+  )
 }
 
 async function ownAttachedTabIds() {
   const ids = new Set(attached)
   if (typeof chrome.debugger?.getTargets === "function") {
     try {
-      const targets = await chrome.debugger.getTargets()
+      const [targets, timestamps] = await Promise.all([
+        chrome.debugger.getTargets(),
+        attachedTimestamps(),
+      ])
       for (const target of targets) {
-        if (
-          typeof target.tabId === "number" &&
-          target.attached &&
-          target.extensionId === chrome.runtime.id
-        ) {
+        if (target.attached && timestamps.has(target.tabId)) {
           ids.add(target.tabId)
         }
       }
@@ -130,9 +113,13 @@ export async function detachTab(tabId, force = false) {
   const tracked = attached.has(tabId)
   attached.delete(tabId)
   inflightByTab.delete(tabId)
+  const dialogOpen = hasPendingDialog(tabId)
   clearDialogState(tabId, true)
   const task = (async () => {
     if (tracked || force) {
+      if (!dialogOpen) {
+        await removeCursor(tabId)
+      }
       await chrome.debugger
         .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: false })
         .catch(() => false)
@@ -157,23 +144,13 @@ export async function sweepIdleAttachments() {
   if (ids.size === 0) {
     return
   }
-  let timestamps = {}
-  if (chrome.storage?.session) {
-    try {
-      const stored = await chrome.storage.session.get(ATTACHED_AT_KEY)
-      if (stored[ATTACHED_AT_KEY] && typeof stored[ATTACHED_AT_KEY] === "object") {
-        timestamps = stored[ATTACHED_AT_KEY]
-      }
-    } catch {
-      timestamps = {}
-    }
-  }
+  const timestamps = await attachedTimestamps()
   const now = Date.now()
   for (const tabId of ids) {
     if ((activeOpsByTab.get(tabId) ?? 0) > 0 || hasPendingDialog(tabId)) {
       continue
     }
-    const lastSeen = Number(timestamps[String(tabId)] ?? 0)
+    const lastSeen = timestamps.get(tabId) ?? 0
     if (lastSeen === 0 || now - lastSeen >= idleDetachMs) {
       await detachTab(tabId, true)
     }
@@ -203,6 +180,9 @@ function scheduleIdleDetach(tabId) {
 export function beginTabWork(tabId) {
   clearIdleTimer(tabId)
   activeOpsByTab.set(tabId, (activeOpsByTab.get(tabId) ?? 0) + 1)
+  if (attached.has(tabId)) {
+    markWorking(tabId)
+  }
 }
 
 export function endTabWork(tabId) {
@@ -210,6 +190,7 @@ export function endTabWork(tabId) {
   if (next === 0) {
     activeOpsByTab.delete(tabId)
     if (attached.has(tabId)) {
+      markWorking(tabId)
       void recordAttachedTimestamp(tabId)
       scheduleIdleDetach(tabId)
     }
@@ -299,6 +280,7 @@ async function performAttach(tabId) {
   await cdp(tabId, "Log.enable", {}).catch(() => false)
   await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => false)
   attached.add(tabId)
+  markWorking(tabId)
   void recordAttachedTimestamp(tabId)
   if ((activeOpsByTab.get(tabId) ?? 0) === 0) {
     scheduleIdleDetach(tabId)
@@ -332,20 +314,6 @@ export async function evaluate(tabId, expression, awaitPromise = false) {
     throw new Error(detail.exception?.description ?? detail.text ?? "page evaluation failed")
   }
   return result.result?.value
-}
-
-export async function injectedScript(name) {
-  const cached = scriptCache.get(name)
-  if (cached !== undefined) {
-    return cached
-  }
-  const response = await fetch(chrome.runtime.getURL(`injected/${name}.js`))
-  if (!response.ok) {
-    throw new Error(`injected script ${name} failed (${response.status})`)
-  }
-  const text = (await response.text()).replace(/^\s*;+/, "")
-  scriptCache.set(name, text)
-  return text
 }
 
 export async function setViewport(tabId, params = {}) {
@@ -440,9 +408,19 @@ chrome.debugger.onDetach.addListener((source) => {
     attached.delete(source.tabId)
     inflightByTab.delete(source.tabId)
     clearDialogState(source.tabId, true)
+    forgetCursor(source.tabId)
     void removeAttachedTimestamp(source.tabId)
   }
 })
+
+const followScreenInAll = () => {
+  for (const tabId of attached) {
+    followScreen(tabId)
+  }
+}
+
+chrome.tabs.onActivated.addListener(followScreenInAll)
+chrome.windows.onFocusChanged.addListener(followScreenInAll)
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearIdleTimer(tabId)
@@ -450,6 +428,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   inflightByTab.delete(tabId)
   activeOpsByTab.delete(tabId)
   clearDialogState(tabId, false)
+  forgetCursor(tabId)
   clearTelemetry(tabId)
   void removeAttachedTimestamp(tabId)
 })
