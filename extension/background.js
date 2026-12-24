@@ -50,9 +50,11 @@ import {
   closeTabs,
   ensureGroup,
   getOwnershipSets,
+  getTab,
   listAgentTabs,
   normalizeUrl,
   openTabs,
+  removeTabIds,
   resolveTab,
   withTabLock,
 } from "./tabs.js"
@@ -189,12 +191,12 @@ async function networkOne(tabId, params) {
   return readNetwork(tabId, params ?? {})
 }
 
-async function runAcrossTabs(tabIds, runner) {
+async function runAcrossTabs({ tabIds, sessionId }, runner) {
   const results = await Promise.all(
     tabIds.map(async (rawId) => {
       const tabId = Number(rawId)
       try {
-        const tab = await resolveTab(tabId)
+        const tab = await resolveTab(tabId, sessionId)
         const payload = await withTabLock(tab.id, () => runner(tab.id))
         return { tabId: tab.id, ok: true, ...payload }
       } catch (error) {
@@ -266,10 +268,9 @@ async function dispatchBridgeMethod(method, params) {
         idleDetachMs: getIdleDetachMs(),
       }
     case "tabs.list": {
-      const [tabs, ownership] = await Promise.all([
-        chrome.tabs.query({}),
-        getOwnershipSets(params?.sessionId),
-      ])
+      const allTabs = await chrome.tabs.query({})
+      const ownership = await getOwnershipSets(params?.sessionId)
+      const tabs = allTabs.filter((tab) => !ownership.foreign.has(tab.id))
       return tabs.map((tab) => ({
         id: tab.id,
         windowId: tab.windowId,
@@ -297,7 +298,7 @@ async function dispatchBridgeMethod(method, params) {
     }
     case "page.snapshot":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
-        return runAcrossTabs(params.tabIds, (tabId) => snapshotOne(tabId, params))
+        return runAcrossTabs(params, (tabId) => snapshotOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => snapshotOne(tab.id, params))
     case "page.pointer":
@@ -314,7 +315,7 @@ async function dispatchBridgeMethod(method, params) {
       return withResolvedTab(params, (tab) => runFill(tab, params, navigateTab))
     case "page.text":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
-        return runAcrossTabs(params.tabIds, (tabId) => textOne(tabId, params))
+        return runAcrossTabs(params, (tabId) => textOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => textOne(tab.id, params))
     case "page.eval":
@@ -343,12 +344,12 @@ async function dispatchBridgeMethod(method, params) {
       )
     case "page.console":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
-        return runAcrossTabs(params.tabIds, (tabId) => consoleOne(tabId, params))
+        return runAcrossTabs(params, (tabId) => consoleOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => consoleOne(tab.id, params))
     case "page.network":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
-        return runAcrossTabs(params.tabIds, (tabId) => networkOne(tabId, params))
+        return runAcrossTabs(params, (tabId) => networkOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => networkOne(tab.id, params))
     case "page.networkBody":
@@ -358,7 +359,7 @@ async function dispatchBridgeMethod(method, params) {
       })
     case "page.screenshot":
       if (Array.isArray(params?.tabIds) && params.tabIds.length > 0) {
-        return runAcrossTabs(params.tabIds, (tabId) => screenshotOne(tabId, params))
+        return runAcrossTabs(params, (tabId) => screenshotOne(tabId, params))
       }
       return withResolvedTab(params, (tab) => screenshotOne(tab.id, params))
     case "extension.reload":
@@ -458,16 +459,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         .catch(replyError(sendResponse))
       return true
     case "focus-tab":
-      resolveTab(Number(message.tabId))
+      getTab(Number(message.tabId))
         .then((tab) => activateTab(tab))
         .then(() => sendResponse({ ok: true }))
         .catch(replyError(sendResponse))
       return true
     case "close-tab":
-      closeTabs({ tabId: Number(message.tabId) })
-        .then((outcome) => {
+      removeTabIds([Number(message.tabId)])
+        .then((closed) => {
           void syncActionBadge()
-          sendResponse({ ok: true, closed: outcome.closed.length })
+          sendResponse({ ok: true, closed: closed.length })
         })
         .catch(replyError(sendResponse))
       return true

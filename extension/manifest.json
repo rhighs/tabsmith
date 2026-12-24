@@ -6,7 +6,7 @@
   "description": "Connects this Chrome profile to the Tabsmith CLI bridge so agents can drive your real tabs and sessions.",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1taX1xdbCRa3IeDAqSAl+ljZ+E1u1o5bptuTlSWfPLJ5pHAL/apfNw7fj/vQeDhU+MwWLSEjudVyXT0kEAI1IQLNrCahA8HWEnyY065HuHhr7+7+t3br4zOSm/V8o+nu4DGx1eNW49fEd5lQ5RdvyAA1rfsrLjtWyB1J4ULzcikmj1ECJD2MUYo+PYbU/QMo2Z8GT3MRGbHxb3elRLBPI++T22b4504YQJB5mGuxUSJu7WUDrD9Xos1f74uDtlZswSEnkEmSqASiaLCvuL4VWQniNqkr1eX7lZo5/yfpOV7SWkPmt9riCbZ12ciBNLVzcghak2c/nN3jeJR0KRJx8wIDAQAB",
-  "permissions": ["storage", "alarms", "tabs", "tabGroups", "debugger"],
+  "permissions": ["storage", "alarms", "tabs", "tabGroups", "debugger", "webNavigation"],
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

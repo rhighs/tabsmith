@@ -898,6 +898,7 @@ function installMockChrome(
       onCreated: { addListener: () => undefined },
       onRemoved: { addListener: () => undefined },
     },
+    webNavigation: { onCreatedNavigationTarget: { addListener: () => undefined } },
     tabGroups: {
       query: async (filter?: { title?: string }) =>
         filter?.title ? groups.filter((group) => group.title === filter.title) : groups,

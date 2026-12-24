@@ -374,6 +374,7 @@ const fixtureServer = Bun.serve({
           <div id="label">TAB:${id}</div>
           <button id="act">Act ${id}</button>
           <button id="copy-clip">Copy ${id}</button>
+          <a id="open-child" href="/parallel?id=${id}-CHILD" target="_blank">Open child</a>
           <div id="out">idle</div>
           <script>
             document.getElementById("act").addEventListener("click", () => {
@@ -1104,21 +1105,96 @@ try {
       cursor: false,
     }),
   ])
-  const multiText = await bridge.request("page.text", { tabIds: [tabA.id, tabB.id] })
-  const textA = multiText.results?.find((entry) => entry.tabId === tabA.id)?.text ?? ""
-  const textB = multiText.results?.find((entry) => entry.tabId === tabB.id)?.text ?? ""
+  const readTabA = () => bridge.request("page.text", { tabId: tabA.id, sessionId: "session-a" })
+  const readTabB = () => bridge.request("page.text", { tabId: tabB.id, sessionId: "session-b" })
+  const [{ text: textA }, { text: textB }] = await Promise.all([readTabA(), readTabB()])
   if (!textA.includes("acted:A:focused=true") || !textB.includes("acted:B:focused=true")) {
     throw new Error(`parallel session isolation or focus emulation failed: A=${textA} B=${textB}`)
   }
 
+  const tabARefusal = `tab ${tabA.id} belongs to another session`
+  const expectRefusedToSessionB = async (method, params = {}) => {
+    const outcome = await bridge
+      .request(method, { ...params, tabId: tabA.id, sessionId: "session-b" })
+      .then(JSON.stringify, String)
+    if (!outcome.includes(tabARefusal)) {
+      throw new Error(`${method} from session-b on session-a's tab was not refused: ${outcome}`)
+    }
+  }
+  const beforeForeign = await readTabA()
+  await expectRefusedToSessionB("page.snapshot")
+  await expectRefusedToSessionB("page.pointer", { selector: "#copy-clip", click: true })
+  await expectRefusedToSessionB("page.navigate", { url: `${fixtureUrl}/parallel?id=FOREIGN` })
+  await expectRefusedToSessionB("tabs.activate")
+  await expectRefusedToSessionB("tabs.group")
+  await expectRefusedToSessionB("tabs.close")
+  const afterForeign = await readTabA()
+  if (afterForeign.text !== beforeForeign.text || afterForeign.url !== beforeForeign.url) {
+    throw new Error(`session-b changed session-a's tab: ${JSON.stringify(afterForeign)}`)
+  }
+  const mixedRead = await bridge.request("page.text", {
+    tabIds: [tabA.id, tabB.id],
+    sessionId: "session-b",
+  })
+  const [foreignRead, ownRead] = mixedRead.results ?? []
+  if (
+    foreignRead?.ok !== false ||
+    !String(foreignRead.error).includes(tabARefusal) ||
+    ownRead?.ok !== true ||
+    !String(ownRead.text).includes("TAB:B")
+  ) {
+    throw new Error(`mixed multi-tab read mismatch: ${JSON.stringify(mixedRead)}`)
+  }
+  const listedForB = await bridge.request("tabs.list", { sessionId: "session-b" })
+  const listedForAll = await bridge.request("tabs.list")
+  if (
+    listedForB.some((item) => item.id === tabA.id) ||
+    !listedForB.some((item) => item.id === tabB.id) ||
+    listedForAll.find((item) => item.id === tabA.id)?.active !== false
+  ) {
+    throw new Error(`tabs.list ownership mismatch: ${JSON.stringify({ listedForB, listedForAll })}`)
+  }
+  log("another session is refused on a session's tab, in multi-tab reads, and in tabs.list ok")
+
+  const ownerA = { name: "A", tabId: tabA.id, sessionId: "session-a" }
+  const ownerB = { name: "B", tabId: tabB.id, sessionId: "session-b" }
+  for (const [owner, other] of [
+    [ownerA, ownerB],
+    [ownerB, ownerA],
+  ]) {
+    await bridge.request("tabs.activate", { tabId: other.tabId, sessionId: other.sessionId })
+    const opening = await bridge.request("page.pointer", {
+      tabId: owner.tabId,
+      sessionId: owner.sessionId,
+      selector: "#open-child",
+      click: true,
+      cursor: false,
+    })
+    const [childId] = opening.openedTabIds ?? []
+    const readChild = (sessionId) => bridge.request("page.text", { tabId: childId, sessionId })
+    const ownerRead = await readChild(owner.sessionId).then((res) => String(res.text), String)
+    const otherRead = await readChild(other.sessionId).then(JSON.stringify, String)
+    if (
+      !ownerRead.includes(`TAB:${owner.name}-CHILD`) ||
+      !otherRead.includes(`tab ${childId} belongs to another session`)
+    ) {
+      throw new Error(
+        `child of a background tab has the wrong owner: ${JSON.stringify({ opening, ownerRead, otherRead })}`,
+      )
+    }
+    await bridge.request("tabs.close", { tabId: childId, sessionId: owner.sessionId })
+  }
+  log("a tab opened from a background session tab belongs to that session ok")
+
   await bridge.request("page.pointer", {
     tabId: tabA.id,
+    sessionId: "session-a",
     selector: "#copy-clip",
     click: true,
     clipboard: true,
     cursor: false,
   })
-  const clipA = await bridge.request("page.text", { tabId: tabA.id })
+  const clipA = await readTabA()
   if (!String(clipA.text).includes("clip-ok:A")) {
     throw new Error(`background clipboard click failed: ${clipA.text}`)
   }
@@ -1143,7 +1219,7 @@ try {
   }
 
   await bridge.request("status", { idleDetachMs: 250 })
-  await bridge.request("page.text", { tabId: tabA.id })
+  await readTabA()
   await new Promise((resolve) => setTimeout(resolve, 450))
   const afterIdle = await bridge.request("status")
   if ((afterIdle.attached ?? []).length !== 0) {
@@ -1180,6 +1256,7 @@ try {
   }
   const explicitClosed = await bridge.request("tabs.close", {
     tabIds: [keepTab.id, ...multiOpen.tabs.map((item) => item.id)],
+    sessionId: "session-multi",
   })
   if ((explicitClosed.closed ?? []).length !== 3) {
     throw new Error(`tabs.close did not close expected tabs: ${JSON.stringify(explicitClosed)}`)
@@ -1338,7 +1415,7 @@ try {
     log: (message) => log("bridge-restarted:", message),
   })
   await bridge.start()
-  const recoveredText = await bridge.request("page.text", { tabId: tabA.id })
+  const recoveredText = await readTabA()
   if (!String(recoveredText.text ?? "").includes("TAB:A")) {
     throw new Error(`read after service restart failed: ${JSON.stringify(recoveredText)}`)
   }
@@ -1347,6 +1424,20 @@ try {
     throw new Error("reconnected extension did not report versionName")
   }
   log(`service restart recovery without re-pairing ok (version ${recoveredVersion})`)
+
+  const defaultIdleDetachMs = 60_000
+  await bridge.request("status", { idleDetachMs: defaultIdleDetachMs + 1 })
+  await cdp.send("ServiceWorker.enable", {}, sessionId)
+  await cdp.send("ServiceWorker.stopAllWorkers", {}, sessionId)
+  await waitFor(async () => (await bridge.request("status")).idleDetachMs === defaultIdleDetachMs, {
+    label: "fresh service worker after stopAllWorkers",
+  })
+  await expectRefusedToSessionB("page.text")
+  const textAfterStop = await readTabA()
+  if (!String(textAfterStop.text).includes("TAB:A")) {
+    throw new Error(`owner read after worker stop failed: ${JSON.stringify(textAfterStop)}`)
+  }
+  log("tab ownership after a service worker stop ok")
 
   await cdp.send(
     "Runtime.evaluate",
@@ -1387,6 +1478,31 @@ try {
     { label: "popup reconnected DOM state after Reconnect" },
   )
   log("popup Disconnect -> Paused -> Reconnect DOM transitions ok")
+
+  const popupOutcome = await cdp.send(
+    "Runtime.evaluate",
+    {
+      expression: `(async () => [
+        await chrome.runtime.sendMessage({ type: "focus-tab", tabId: ${tabA.id} }),
+        await chrome.runtime.sendMessage({ type: "close-tab", tabId: ${tabA.id} }),
+      ])()`,
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    sessionId,
+  )
+  const [focused, closedByPopup] = popupOutcome.result?.value ?? []
+  const forceClosed = await bridge.request("tabs.close", { all: true, force: true })
+  if (
+    focused?.ok !== true ||
+    closedByPopup?.closed !== 1 ||
+    !forceClosed.closed?.includes(tabB.id)
+  ) {
+    throw new Error(
+      `person controls missed a session tab: ${JSON.stringify({ focused, closedByPopup, forceClosed })}`,
+    )
+  }
+  log("popup focus and close, and close --all --force, reach session tabs ok")
 
   console.log("\nE2E OK")
 } finally {
