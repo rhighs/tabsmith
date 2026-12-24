@@ -192,6 +192,7 @@ const createBrowser = () => {
           return found
         },
         set: async (patch: Msg) => void Object.assign(sessionStore, structuredClone(patch)),
+        remove: async (key: string) => void Reflect.deleteProperty(sessionStore, key),
       },
     },
     runtime: {
@@ -233,10 +234,11 @@ const createBrowser = () => {
       onCreated: events.tabCreated,
       onRemoved: events.tabRemoved,
       onUpdated: events.tabUpdated,
+      onActivated: createEvent(),
     },
     webNavigation: { onCreatedNavigationTarget: events.navigationTarget },
     tabGroups: { query: async () => [], update: async () => undefined },
-    windows: { update: async () => undefined },
+    windows: { update: async () => undefined, onFocusChanged: createEvent() },
     debugger: {
       attach: async (target: { tabId: number }) => touch("debugger", target.tabId),
       detach: async (target: { tabId: number }) => touch("debugger", target.tabId),

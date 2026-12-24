@@ -1,5 +1,6 @@
 import { cdp, delay, ensureAttached, evaluate, withClipboardLock } from "./cdp.js"
 import { trySelectOption } from "./controls.js"
+import { pointAt } from "./cursor.js"
 import {
   assertNoPendingDialog,
   currentDialogOutcome,
@@ -63,7 +64,9 @@ export async function pointerAction(tab, params) {
   return withDialogPolicy(tabId, params?.dialog, params?.dialogPrompt, async () => {
     await ensureAttached(tabId)
     assertNoPendingDialog(tabId)
+    const sessionId = params?.sessionId
     let point = await resolvePoint(tabId, params)
+    pointAt(tabId, [point], { sessionId })
     const urlBefore = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? ""
     drainOpenedTabs(tabId)
 
@@ -113,6 +116,7 @@ export async function pointerAction(tab, params) {
 
       if (dragTo && typeof dragTo === "object") {
         const dest = await resolvePoint(tabId, dragTo)
+        pointAt(tabId, [point, dest], { sessionId })
         await dispatchDrag(tabId, point, dest, modifiers)
         dragged = true
         return
@@ -130,6 +134,7 @@ export async function pointerAction(tab, params) {
             modifiers,
           })
         }
+        pointAt(tabId, [point], { click: true, sessionId })
         for (let step = 1; step <= clickCount; step += 1) {
           const down = await raceWithPendingDialog(
             tabId,
@@ -274,6 +279,9 @@ export async function keyAction(tab, params) {
       const focused = await focusTarget(tabId, target)
       if (!focused) {
         throw new Error("target not found; take a fresh snapshot")
+      }
+      if (focused.center) {
+        pointAt(tabId, [focused.center], { sessionId: params?.sessionId })
       }
     }
     const urlBefore = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? ""

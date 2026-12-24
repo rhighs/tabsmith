@@ -105,3 +105,16 @@ The last call fails with `tab 12 belongs to another session; open a new tab or u
 - `snapshot`, `text`, `console`, `network`, and `screenshot` with `--tabs` report the error for the refused tab and still return the others.
 - `close --tabs` closes nothing if one of the tabs belongs to another session. `--force` does not change that.
 - `close --all` with a session closes that session's tabs, with or without `--force`. With no session it closes agent tabs that no session owns, except those opened with `--keep-open`. `close --all --force` with no session closes every agent tab, including tabs that sessions own.
+
+## What you see in the tab
+
+While an agent works in a tab, Tabsmith draws two things over the page:
+
+- **A blue glow around the edge.** An agent is working in this tab.
+- **A blue pointer.** It moves to the place where the agent clicks, hovers, drags, types, or uses `key` or `scroll` on an element. A click also draws a ring. If the agent passed `--session <id>`, a small tag next to the pointer shows that name.
+
+The agent does not see any of this. `snapshot`, `text`, `--ax` and `screenshot` leave it out, and clicks go through it to the page. Actions do not wait for the pointer, so a click can land a moment before the pointer arrives. Nothing is drawn while a tab is in the background or its window is minimized. When the tab is back on screen within 20 seconds of the last command, the glow appears and the pointer goes straight to the last place the agent used.
+
+Tabsmith cannot tell when another window covers the browser completely. Some systems slow down drawing in a covered window, and a click there can then take up to a second longer.
+
+Pointer and glow fade out 20 seconds after the last command and come back with the next one. They are also removed when the debugger detaches. With "reduce motion" set in the operating system, the pointer jumps to its place and the ring does not grow.

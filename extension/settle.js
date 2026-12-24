@@ -109,6 +109,7 @@ async function waitForDomQuiet(tabId, quietMs, capMs) {
         for (const rec of records) {
           const node = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target?.parentElement
           if (node && typeof node.closest === "function" && node.closest("[data-tabsmith-annotate]")) continue
+          if ([...rec.addedNodes, ...rec.removedNodes].every((n) => n.localName === "tabsmith-cursor")) continue
           schedule()
           return
         }

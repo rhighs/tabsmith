@@ -1,4 +1,6 @@
 import { cdp, ensureAttached, evaluate, injectedScript } from "./cdp.js"
+import { withoutCursor } from "./cursor.js"
+import { FRAME_OFFSET } from "./dom.js"
 import { settlePage, waitForLoad } from "./settle.js"
 
 const lastSnapshotByTab = new Map()
@@ -266,15 +268,7 @@ export async function captureScreenshot(tabId, options = {}) {
         const found = (${resolver})(${JSON.stringify(target)})
         if (!found || !found.el) return null
         found.el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
-        const frames = found.frames || []
-        let ox = 0
-        let oy = 0
-        for (const frame of frames) {
-          const fr = frame.getBoundingClientRect()
-          const st = (frame.ownerDocument?.defaultView || window).getComputedStyle(frame)
-          ox += fr.left + (frame.clientLeft || 0) + (Number.parseFloat(st.paddingLeft) || 0)
-          oy += fr.top + (frame.clientTop || 0) + (Number.parseFloat(st.paddingTop) || 0)
-        }
+        const { x: ox, y: oy } = (${FRAME_OFFSET})(found.frames || [])
         const r = found.el.getBoundingClientRect()
         return {
           x: Math.max(0, r.left + ox + (window.scrollX || 0)),
@@ -292,11 +286,13 @@ export async function captureScreenshot(tabId, options = {}) {
     cdpParams.captureBeyondViewport = true
   }
 
+  const capture = () => withoutCursor(tabId, () => cdp(tabId, "Page.captureScreenshot", cdpParams))
+
   if (options.annotate === true) {
     const snap = await captureSnapshot(tabId, {})
     try {
       await mountAnnotations(tabId, snap.elements ?? [])
-      const shot = await cdp(tabId, "Page.captureScreenshot", cdpParams)
+      const shot = await capture()
       return {
         tabId,
         data: shot.data,
@@ -309,7 +305,7 @@ export async function captureScreenshot(tabId, options = {}) {
       await clearAnnotations(tabId)
     }
   }
-  const shot = await cdp(tabId, "Page.captureScreenshot", cdpParams)
+  const shot = await capture()
   return { tabId, data: shot.data, format, ...(viewport ? { viewport } : {}) }
 }
 

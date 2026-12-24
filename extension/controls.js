@@ -1,5 +1,7 @@
 import { cdp, delay, ensureAttached, evaluate, injectedScript } from "./cdp.js"
+import { pointAt } from "./cursor.js"
 import { assertNoPendingDialog, currentDialogOutcome, hasPendingDialog } from "./dialogs.js"
+import { VISIBLE_CENTER } from "./dom.js"
 import { observeTab } from "./observe.js"
 import { waitForCondition } from "./settle.js"
 
@@ -111,7 +113,7 @@ export async function scrollAction(tab, params, target) {
     await delay(50)
   }
 
-  const metrics = await evaluate(
+  const { center, ...metrics } = await evaluate(
     tabId,
     `(() => {
       const direction = ${JSON.stringify(direction)}
@@ -133,6 +135,7 @@ export async function scrollAction(tab, params, target) {
           frame.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
         }
       }
+      const centerOfTarget = () => (el ? (${VISIBLE_CENTER})(el, frames) : null)
       const isScrollable = (node) =>
         Boolean(node) &&
         (node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1)
@@ -145,6 +148,7 @@ export async function scrollAction(tab, params, target) {
           else if (direction === "top") el.scrollTo({ top: 0, behavior: "instant" })
           else if (direction === "bottom") el.scrollTo({ top: el.scrollHeight, behavior: "instant" })
           return {
+            center: centerOfTarget(),
             container: el.tagName.toLowerCase() + (el.id ? "#" + el.id : ""),
             scrollX: Math.round(el.scrollLeft),
             scrollY: Math.round(el.scrollTop),
@@ -164,6 +168,7 @@ export async function scrollAction(tab, params, target) {
       }
       const doc = document.scrollingElement || document.documentElement || document.body
       return {
+        center: centerOfTarget(),
         scrollX: Math.round(window.scrollX || 0),
         scrollY: Math.round(window.scrollY || 0),
         maxScrollX: Math.max(0, Math.round((doc ? doc.scrollWidth : 0) - window.innerWidth)),
@@ -173,8 +178,11 @@ export async function scrollAction(tab, params, target) {
       }
     })()`,
   )
-  if (metrics?.error) {
+  if (metrics.error) {
     throw new Error(metrics.error)
+  }
+  if (center) {
+    pointAt(tabId, [center], { sessionId: params?.sessionId })
   }
   await delay(40)
   if (params?.waitFor && !hasPendingDialog(tabId)) {

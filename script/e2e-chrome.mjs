@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createBridge } from "../src/bridge.ts"
 import * as browser from "../src/tools.ts"
+import { checkCursor } from "./e2e-cursor.mjs"
 import { approveAs, checkNamingAndUnpair } from "./e2e-naming.mjs"
 
 const CHROME =
@@ -1338,6 +1339,15 @@ try {
   log(
     "console and network telemetry (errors, uncaught exception, failedOnly filter, response body, clear) ok",
   )
+
+  await checkCursor({
+    cdp,
+    popupSession: sessionId,
+    extensionId: EXTENSION_ID,
+    request: (method, params) => bridge.request(method, params),
+    waitFor,
+    log,
+  })
 
   await bridge.request("page.navigate", { tabId: tab.id, url: `${fixtureUrl}/controls` })
   const selectFill = await bridge.request("page.fill", {
