@@ -630,6 +630,7 @@ export async function checkCursor({ cdp, popupSession, extensionId, request, wai
       log(`cursor ${name} ok (${Math.round(performance.now() - from)} ms)`)
     }
     await request("tabs.close", { tabIds: [front.id, page.id] })
+    await cdp.send("Page.bringToFront", {}, popupSession)
     log(`cursor overlay ok (${Math.round((performance.now() - started) / 1000)} s)`)
   } finally {
     await pages.stop(true)
