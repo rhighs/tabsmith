@@ -19,10 +19,12 @@ import {
 } from "./cli-args.ts"
 import {
   failCommand,
+  listBrowsers,
   parseFillFields,
   parseJsonSteps,
   printStatus,
   reloadExtension,
+  removeBrowser,
   runCopy,
   runPair,
   withObservedTool,
@@ -60,9 +62,21 @@ const run = async (): Promise<number> => {
       await startDaemon()
       return 0
     case "doctor":
-      return runDoctor(json)
+      return runDoctor(flags)
     case "pair":
       return runPair(flags)
+    case "browsers": {
+      const [action, name] = positionals
+      if (action === undefined) {
+        return listBrowsers(flags)
+      }
+      if (action !== "remove") {
+        return failCommand(`Unknown browsers action: ${action}`)
+      }
+      return name === undefined
+        ? failCommand("browsers remove needs a browser name")
+        : removeBrowser(flags, name)
+    }
     case "status":
       return printStatus(flags)
     case "tabs":

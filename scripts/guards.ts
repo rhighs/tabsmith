@@ -28,6 +28,7 @@ export const REQUIRED_CLI_COMMANDS = [
   "doctor",
   "status",
   "pair",
+  "browsers",
   "tabs",
   "open",
   "close",

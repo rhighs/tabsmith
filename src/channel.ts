@@ -76,6 +76,9 @@ const UNAVAILABLE_RETRY_MS = 10_000
 const describe = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+export const oldDaemonMessage = (port: number): string =>
+  `browser bridge: the daemon on 127.0.0.1:${port} does not know browser names yet; restart it with tabsmith service restart`
+
 const toChannelError = (cause: unknown) => new ChannelError({ message: describe(cause) })
 
 const isPreSendConnectError = (message: string): boolean =>
@@ -304,9 +307,7 @@ export async function createBrowserChannelService(
 
   const refuseUnknownNames = () => {
     if (ownerBrowsers === undefined) {
-      throw new Error(
-        `browser bridge: the daemon on 127.0.0.1:${options.port} does not know browser names yet; restart it with tabsmith service restart`,
-      )
+      throw new Error(oldDaemonMessage(options.port))
     }
   }
 

@@ -3,7 +3,15 @@ import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
 import { isStaleExtension } from "./bridge.ts"
 import type { ChannelStatus } from "./channel.ts"
-import { openChannel } from "./cli-commands.ts"
+import type { ParsedArgs } from "./cli-args.ts"
+import {
+  browserFromFlags,
+  browserHealth,
+  hasSeveralBrowsers,
+  openChannel,
+  shownBrowsers,
+  unknownBrowser,
+} from "./cli-commands.ts"
 import {
   diskExtensionVersion,
   extensionPath,
@@ -21,7 +29,11 @@ export type CheckItem = {
   readonly detail: string
 }
 
-export const doctorChannelChecks = (status: ChannelStatus, diskVersion: string): CheckItem[] => {
+export const doctorChannelChecks = (
+  status: ChannelStatus,
+  diskVersion: string,
+  name?: string,
+): CheckItem[] => {
   if (status.mode === "unavailable") {
     return [
       {
@@ -37,14 +49,29 @@ export const doctorChannelChecks = (status: ChannelStatus, diskVersion: string):
       },
     ]
   }
+  const daemon: CheckItem = {
+    name: "daemon",
+    ok: true,
+    detail: `reachable on 127.0.0.1:${status.port}${status.owner ? ` (pid ${status.owner.pid})` : ""}`,
+  }
+  const unknown = unknownBrowser(status, name)
+  if (unknown !== undefined) {
+    return [daemon, { name: `extension ${name}`, ok: false, detail: unknown }]
+  }
+  if (hasSeveralBrowsers(status)) {
+    return [
+      daemon,
+      ...shownBrowsers(status, name).map((entry) => ({
+        name: `extension ${entry.name}`,
+        ...browserHealth(entry, diskVersion),
+      })),
+    ]
+  }
+
   const loadedVersion = status.extension?.versionName ?? status.extension?.version
   const staleExt = status.connected && isStaleExtension(status.extension, diskVersion)
   return [
-    {
-      name: "daemon",
-      ok: true,
-      detail: `reachable on 127.0.0.1:${status.port}${status.owner ? ` (pid ${status.owner.pid})` : ""}`,
-    },
+    daemon,
     {
       name: "extension",
       ok: status.connected && status.paired && !staleExt,
@@ -82,7 +109,9 @@ const newestSrcMtime = (root: string): number => {
   return max
 }
 
-export const runDoctor = async (json: boolean): Promise<number> => {
+export const runDoctor = async (flags: ParsedArgs["flags"]): Promise<number> => {
+  const json = flags.json === true
+  const browser = browserFromFlags(flags)
   const checks: CheckItem[] = []
   const repoRoot = path.resolve(import.meta.dir, "..")
   const distBin = path.join(repoRoot, "dist", "tabsmith")
@@ -132,10 +161,10 @@ export const runDoctor = async (json: boolean): Promise<number> => {
     detail: `${extDir} (v${diskExtensionVersion()})`,
   })
 
-  const channel = await openChannel({ proxyOnly: true, verbose: false })
+  const channel = await openChannel(flags)
   try {
     const status = await channel.status()
-    checks.push(...doctorChannelChecks(status, diskExtensionVersion()))
+    checks.push(...doctorChannelChecks(status, diskExtensionVersion(), browser))
   } finally {
     await bestEffort("releasing the browser bridge", () => channel.stop())
   }

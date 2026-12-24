@@ -46,6 +46,8 @@ const KNOWN_FLAGS = new Set([
   ...BOOLEAN_FLAGS,
   "tab",
   "tabs",
+  "browser",
+  "name",
   "session",
   "scope",
   "filter",
@@ -343,7 +345,12 @@ Usage:
                            Manage the macOS launchd bridge daemon
   tabsmith doctor [--json] Check daemon, plist, binary freshness, and extension health
   tabsmith status [--json] Show bridge and extension state
-  tabsmith pair            Print a pairing code and wait for Chrome
+  tabsmith pair [--name name]
+                           Print a pairing code, wait for that pairing, and name the browser
+  tabsmith browsers [--json]
+                           List paired browsers, connected or not
+  tabsmith browsers remove <name>
+                           Unpair one browser
   tabsmith tabs [--agent] [--filter text] [--limit n] [--reveal]
                            List open Chrome tabs
   tabsmith open <url...> [--active] [--keep-open] [--id]
@@ -392,6 +399,8 @@ Usage:
                            Reload the extension service worker or print its unpacked path
 
 Global flags:
+  --browser <name>         Use this paired browser (or set TABSMITH_BROWSER). Needed when several
+                           are connected, and with a tab id when several are paired
   --session <id>           Isolate tab ownership for parallel agents (or set TABSMITH_SESSION)
   --json                   Print structured JSON on stdout
   --verbose                Log bridge connection diagnostics to stderr
@@ -405,6 +414,7 @@ Global flags:
 
 Environment:
   TABSMITH_PORT            Bridge port (default 47389)
+  TABSMITH_BROWSER         Default browser name; --browser wins
   TABSMITH_SESSION         Default session ID for parallel CLI isolation
   TABSMITH_UPLOAD_DIRS     Colon-separated allow-listed directories for upload
   TABSMITH_DATA_DIR        State directory (default ~/.local/share/tabsmith)
