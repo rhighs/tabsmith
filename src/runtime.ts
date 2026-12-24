@@ -1,16 +1,22 @@
 import { Effect } from "effect"
 import { bestEffort } from "./best-effort.ts"
-import { asPromiseChannel, createBrowserChannel, type PromiseBrowserChannel } from "./channel.ts"
+import { asPromiseChannel, createBrowserChannel, type ManagedBrowserChannel } from "./channel.ts"
 import { bridgePort, EXTENSION_ORIGIN, stateFile, storageFile } from "./config.ts"
 import { createFileStorage } from "./storage.ts"
 
-const TOKEN_KEY = "extension-token"
+const BROWSERS_KEY = "browsers"
+
+const LEGACY_TOKEN_KEY = "extension-token"
 
 export const logDaemon = (message: string) => console.error(`[tabsmith] ${message}`)
 
 export const createBridgeChannel = async (
-  options: { readonly proxyOnly?: boolean; readonly verbose?: boolean } = {},
-): Promise<PromiseBrowserChannel> => {
+  options: {
+    readonly proxyOnly?: boolean
+    readonly verbose?: boolean
+    readonly browser?: string
+  } = {},
+): Promise<ManagedBrowserChannel> => {
   const storage = createFileStorage(storageFile())
   return asPromiseChannel(
     await Effect.runPromise(
@@ -20,13 +26,16 @@ export const createBridgeChannel = async (
         stateFile: stateFile(),
         proxyOnly: options.proxyOnly === true,
         location: process.cwd(),
+        ...(options.browser === undefined ? {} : { browser: options.browser }),
         log: options.verbose === true ? logDaemon : () => {},
         readExtensionToken: async () => {
-          const stored = await storage.get(TOKEN_KEY)
+          const stored = await storage.get(LEGACY_TOKEN_KEY)
           return typeof stored === "string" && stored.length > 0 ? stored : undefined
         },
-        onToken: async (value) => {
-          await storage.set(TOKEN_KEY, value)
+        readBrowsers: () => storage.get(BROWSERS_KEY),
+        onBrowsers: async (browsers) => {
+          await storage.set(BROWSERS_KEY, browsers)
+          await storage.remove(LEGACY_TOKEN_KEY)
         },
       }),
     ),

@@ -2,12 +2,14 @@ import { randomBytes } from "node:crypto"
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { bestEffort } from "./best-effort.ts"
+import { createSerialQueue } from "./serial-queue.ts"
 
 type Store = Record<string, unknown>
 
 export type Storage = {
   get(key: string): Promise<unknown>
   set(key: string, value: unknown): Promise<void>
+  remove(key: string): Promise<void>
 }
 
 const readStore = async (file: string): Promise<Store> => {
@@ -40,16 +42,7 @@ const atomicWriteJson = async (file: string, data: Store): Promise<void> => {
 }
 
 export function createFileStorage(file: string): Storage {
-  let queue: Promise<void> = Promise.resolve()
-
-  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = queue.then(task, task)
-    queue = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
+  const enqueue = createSerialQueue()
 
   return {
     async get(key) {
@@ -59,6 +52,17 @@ export function createFileStorage(file: string): Storage {
       return enqueue(async () => {
         const store = await readStore(file)
         store[key] = value
+        await atomicWriteJson(file, store)
+      })
+    },
+
+    remove(key) {
+      return enqueue(async () => {
+        const store = await readStore(file)
+        if (!(key in store)) {
+          return
+        }
+        delete store[key]
         await atomicWriteJson(file, store)
       })
     },

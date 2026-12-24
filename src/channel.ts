@@ -2,11 +2,14 @@ import { randomBytes } from "node:crypto"
 import { Data, Effect } from "effect"
 import {
   type Bridge,
+  type BrowserRecord,
+  type BrowserStatus,
   createBridge,
   type ExtensionInfo,
   type PairingCode,
   SAFE_RETRY_METHODS,
 } from "./bridge.ts"
+import { isRecord, parseExtensionInfo } from "./bridge-protocol.ts"
 import {
   clearOwnerRecord,
   type OwnerRecord,
@@ -21,6 +24,7 @@ export type ChannelStatus = {
   readonly paired: boolean
   readonly pairGeneration?: number
   readonly extension?: ExtensionInfo
+  readonly browsers?: readonly BrowserStatus[]
   readonly events: readonly string[]
   readonly owner?: { readonly pid: number; readonly location?: string }
   readonly error?: string
@@ -31,7 +35,8 @@ export class ChannelError extends Data.TaggedError("ChannelError")<{ message: st
 export interface BrowserChannel {
   readonly mode: "owner" | "proxy" | "unavailable"
   status(): Effect.Effect<ChannelStatus, ChannelError>
-  pair(): Effect.Effect<PairingCode, ChannelError>
+  pair(name?: string): Effect.Effect<PairingCode, ChannelError>
+  unpair(browser: string): Effect.Effect<void, ChannelError>
   request<T = unknown>(
     method: string,
     params?: unknown,
@@ -40,21 +45,15 @@ export interface BrowserChannel {
   stop(): Effect.Effect<void, ChannelError>
 }
 
-type BrowserChannelService = {
-  readonly mode: "owner" | "proxy" | "unavailable"
-  status(): Promise<ChannelStatus>
-  pair(): Promise<PairingCode>
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T>
-  stop(): Promise<void>
-}
-
 export interface ChannelOptions {
   readonly port: number
   readonly extensionOrigin: string
   readonly stateFile: string
   readonly proxyOnly?: boolean
+  readonly browser?: string
   readonly readExtensionToken?: () => Promise<string | undefined>
-  readonly onToken?: (token: string) => void | Promise<void>
+  readonly readBrowsers?: () => Promise<unknown>
+  readonly onBrowsers?: (browsers: readonly BrowserRecord[]) => void | Promise<void>
   readonly location?: string
   readonly resolveMs?: number
   readonly log?: (message: string) => void
@@ -79,9 +78,6 @@ const describe = (error: unknown): string =>
 
 const toChannelError = (cause: unknown) => new ChannelError({ message: describe(cause) })
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object"
-
 const isPreSendConnectError = (message: string): boolean =>
   /ECONNREFUSED|ConnectionRefused|Unable to connect|connect failed/i.test(message)
 
@@ -92,22 +88,19 @@ const parsePairingCode = (value: unknown): PairingCode => {
   return { code: value.code, expiresAt: value.expiresAt }
 }
 
-const parseExtensionInfo = (value: unknown): ExtensionInfo | undefined => {
-  if (!isRecord(value)) {
+const parseBrowsers = (value: unknown): readonly BrowserStatus[] | undefined => {
+  if (!Array.isArray(value)) {
     return
   }
-  return {
-    ...(typeof value.version === "string" ? { version: value.version } : {}),
-    ...(typeof value.versionName === "string" ? { versionName: value.versionName } : {}),
-    ...(typeof value.browser === "string" ? { browser: value.browser } : {}),
-    ...(Array.isArray(value.capabilities)
-      ? {
-          capabilities: value.capabilities.filter(
-            (item): item is string => typeof item === "string",
-          ),
-        }
-      : {}),
-  }
+  return value.filter(isRecord).map((item) => {
+    const extension = parseExtensionInfo(item.extension)
+    return {
+      name: String(item.name),
+      connected: item.connected === true,
+      pairedAt: Number(item.pairedAt),
+      ...(extension === undefined ? {} : { extension }),
+    }
+  })
 }
 
 class OwnerUnreachable extends Error {
@@ -175,7 +168,7 @@ const rpc = (record: OwnerRecord, payload: unknown, timeoutMs: number): Promise<
 
 export async function createBrowserChannelService(
   options: ChannelOptions,
-): Promise<BrowserChannelService> {
+): Promise<ManagedBrowserChannel> {
   const proxyOnly = options.proxyOnly === true
   const resolveMs = options.resolveMs ?? (proxyOnly ? PROXY_RESOLVE_MS : DEFAULT_RESOLVE_MS)
   const controlToken = randomBytes(32).toString("hex")
@@ -184,6 +177,7 @@ export async function createBrowserChannelService(
   let mode: BrowserChannel["mode"] = "unavailable"
   let bridge: Bridge | undefined
   let record: OwnerRecord | undefined
+  let ownerBrowsers: readonly BrowserStatus[] | undefined
   let error: string | undefined
   let recovering: Promise<boolean> | undefined
   let unavailableCheckedAt = 0
@@ -203,6 +197,7 @@ export async function createBrowserChannelService(
       return true
     }
     const extensionToken = await options.readExtensionToken?.()
+    const browsers = await options.readBrowsers?.()
     if (stopped) {
       return false
     }
@@ -211,7 +206,8 @@ export async function createBrowserChannelService(
       extensionOrigin: options.extensionOrigin,
       controlToken,
       ...(extensionToken ? { token: extensionToken } : {}),
-      ...(options.onToken ? { onToken: options.onToken } : {}),
+      browsers,
+      ...(options.onBrowsers ? { onBrowsers: options.onBrowsers } : {}),
       log,
     })
     try {
@@ -265,6 +261,7 @@ export async function createBrowserChannelService(
       return false
     }
     record = found
+    ownerBrowsers = isRecord(outcome.value) ? parseBrowsers(outcome.value.browsers) : undefined
     mode = "proxy"
     error = undefined
     log(`forwarding to the bridge owned by pid ${found.pid} on 127.0.0.1:${found.port}`)
@@ -305,15 +302,32 @@ export async function createBrowserChannelService(
     return attempt
   }
 
+  const refuseUnknownNames = () => {
+    if (ownerBrowsers === undefined) {
+      throw new Error(
+        `browser bridge: the daemon on 127.0.0.1:${options.port} does not know browser names yet; restart it with tabsmith service restart`,
+      )
+    }
+  }
+
   const forwardRequest = async <T>(
     target: OwnerRecord,
     method: string,
     params: unknown,
     timeoutMs?: number,
   ): Promise<T> => {
+    if (options.browser !== undefined) {
+      refuseUnknownNames()
+    }
     const outcome = await rpc(
       target,
-      { op: "request", method, params, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
+      {
+        op: "request",
+        method,
+        params,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(options.browser === undefined ? {} : { browser: options.browser }),
+      },
       (timeoutMs ?? REQUEST_TIMEOUT_MS) + 5_000,
     )
     if (outcome.kind === "result") {
@@ -327,7 +341,7 @@ export async function createBrowserChannelService(
 
   const performRequest = <T>(method: string, params: unknown, timeoutMs?: number): Promise<T> => {
     if (bridge) {
-      return bridge.request<T>(method, params, timeoutMs)
+      return bridge.request<T>(method, params, timeoutMs, options.browser)
     }
     if (record) {
       return forwardRequest<T>(record, method, params, timeoutMs)
@@ -384,29 +398,55 @@ export async function createBrowserChannelService(
       if (!recovered) {
         throw new Error(unavailableHint(cause.message))
       }
+      const paired = bridge?.browsers ?? ownerBrowsers ?? []
+      if (options.browser === undefined && paired.length > 1) {
+        throw new Error(
+          `browser bridge: service connection dropped during ${method} and several browsers are paired (${paired.map((browser) => browser.name).join(", ")}); run it again with --browser <name>`,
+        )
+      }
       return performRequest<T>(method, params, timeoutMs)
     }
   }
 
-  const pair = (): Promise<PairingCode> =>
+  const askOwner = async (payload: unknown): Promise<unknown> => {
+    if (!record) {
+      throw new OwnerUnreachable(
+        error ?? `browser bridge: no running daemon on 127.0.0.1:${options.port}`,
+        true,
+      )
+    }
+    const outcome = await rpc(record, payload, PROBE_TIMEOUT_MS)
+    if (outcome.kind === "result") {
+      return outcome.value
+    }
+    if (outcome.kind === "owner-error") {
+      throw new Error(outcome.message)
+    }
+    throw new OwnerUnreachable(outcome.message, outcome.beforeSend)
+  }
+
+  const pair = (name?: string): Promise<PairingCode> =>
     call(async () => {
       if (bridge) {
-        return bridge.pair()
+        return bridge.pair(name)
       }
-      if (!record) {
-        throw new OwnerUnreachable(
-          error ?? `browser bridge: no running daemon on 127.0.0.1:${options.port}`,
-          true,
-        )
+      if (record && name !== undefined) {
+        refuseUnknownNames()
       }
-      const outcome = await rpc(record, { op: "pair" }, PROBE_TIMEOUT_MS)
-      if (outcome.kind === "result") {
-        return parsePairingCode(outcome.value)
+      return parsePairingCode(
+        await askOwner({ op: "pair", ...(name === undefined ? {} : { name }) }),
+      )
+    }, RELOCATE_MS)
+
+  const unpair = (browser: string): Promise<void> =>
+    call(async () => {
+      if (bridge) {
+        return bridge.unpair(browser)
       }
-      if (outcome.kind === "owner-error") {
-        throw new Error(outcome.message)
+      if (record) {
+        refuseUnknownNames()
       }
-      throw new OwnerUnreachable(outcome.message, outcome.beforeSend)
+      await askOwner({ op: "unpair", browser })
     }, RELOCATE_MS)
 
   const proxyStatus = async (target: OwnerRecord): Promise<ChannelStatus> => {
@@ -414,6 +454,7 @@ export async function createBrowserChannelService(
     if (outcome.kind === "result") {
       const value = isRecord(outcome.value) ? outcome.value : {}
       const extension = parseExtensionInfo(value.extension)
+      const browsers = parseBrowsers(value.browsers)
       return {
         mode: "proxy",
         port: target.port,
@@ -423,6 +464,7 @@ export async function createBrowserChannelService(
           ? { pairGeneration: value.pairGeneration }
           : {}),
         ...(extension === undefined ? {} : { extension }),
+        ...(browsers === undefined ? {} : { browsers }),
         events: Array.isArray(value.events) ? value.events.map(String) : [],
         owner: ownerInfo(target),
       }
@@ -450,6 +492,7 @@ export async function createBrowserChannelService(
         paired: bridge.paired,
         pairGeneration: bridge.pairGeneration,
         ...(bridge.extension === undefined ? {} : { extension: bridge.extension }),
+        browsers: bridge.browsers,
         events: bridge.events.slice(-6),
         ...(error === undefined ? {} : { error }),
       }
@@ -517,6 +560,7 @@ export async function createBrowserChannelService(
     },
     status,
     pair,
+    unpair,
     request,
     stop,
   }
@@ -534,7 +578,10 @@ export const createBrowserChannel = (
         return service.mode
       },
       status: () => Effect.tryPromise({ try: () => service.status(), catch: toChannelError }),
-      pair: () => Effect.tryPromise({ try: () => service.pair(), catch: toChannelError }),
+      pair: (name?: string) =>
+        Effect.tryPromise({ try: () => service.pair(name), catch: toChannelError }),
+      unpair: (browser: string) =>
+        Effect.tryPromise({ try: () => service.unpair(browser), catch: toChannelError }),
       request: <T = unknown>(method: string, params?: unknown, timeoutMs?: number) =>
         Effect.tryPromise({
           try: () => service.request<T>(method, params, timeoutMs),
@@ -547,17 +594,22 @@ export const createBrowserChannel = (
 export type PromiseBrowserChannel = {
   readonly mode: "owner" | "proxy" | "unavailable"
   status(): Promise<ChannelStatus>
-  pair(): Promise<PairingCode>
+  pair(name?: string): Promise<PairingCode>
   request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T>
   stop(): Promise<void>
 }
 
-export const asPromiseChannel = (channel: BrowserChannel): PromiseBrowserChannel => ({
+export type ManagedBrowserChannel = PromiseBrowserChannel & {
+  unpair(browser: string): Promise<void>
+}
+
+export const asPromiseChannel = (channel: BrowserChannel): ManagedBrowserChannel => ({
   get mode() {
     return channel.mode
   },
   status: () => Effect.runPromise(channel.status()),
-  pair: () => Effect.runPromise(channel.pair()),
+  pair: (name?: string) => Effect.runPromise(channel.pair(name)),
+  unpair: (browser: string) => Effect.runPromise(channel.unpair(browser)),
   request: <T = unknown>(method: string, params?: unknown, timeoutMs?: number) =>
     Effect.runPromise(channel.request<T>(method, params, timeoutMs)),
   stop: () => Effect.runPromise(channel.stop()),
