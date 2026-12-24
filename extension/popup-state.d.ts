@@ -25,6 +25,7 @@ export type PopupStatusInput = {
   readonly paired?: boolean
   readonly connected?: boolean
   readonly paused?: boolean
+  readonly browserName?: string | null
   readonly daemonReachable?: boolean | null
   readonly connectedAt?: number | null
   readonly error?: string | null
@@ -65,6 +66,7 @@ export type PopupStaleBuild = {
 
 export type PopupModel = {
   readonly kind: PopupStateKind
+  readonly browserName: string | null
   readonly tone: PopupTone
   readonly pulsing: boolean
   readonly badgeLabel: string

@@ -128,7 +128,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       if (socket.data.browser || socket.data.closed) {
         return
       }
-      if (registry.browsers.length === 0 && !socket.data.pairingPending) {
+      if (!socket.data.pairingPending) {
         record("closed idle unpaired socket")
         closeSocket(socket, 1000, "idle")
         return
@@ -207,7 +207,7 @@ export function createBridge(options: BridgeOptions): Bridge {
 
   const issueToken = async (socket: BridgeSocket, name?: string): Promise<string> => {
     const token = randomBytes(32).toString("hex")
-    await registry.pair(socket.data, token, name, (browser) => {
+    const paired = await registry.pair(socket.data, token, name, (browser) => {
       pairGeneration += 1
       if (socket.data.closed) {
         throw new Error("browser bridge: extension socket closed before pairing completed")
@@ -221,7 +221,7 @@ export function createBridge(options: BridgeOptions): Bridge {
       })
       record(`extension paired as ${browser.name}`)
     })
-    return token
+    return paired.name
   }
 
   const handlePair = async (socket: BridgeSocket, code: string) => {
@@ -379,7 +379,14 @@ export function createBridge(options: BridgeOptions): Bridge {
   }
 
   const handlePairPage = (request: Request, url: URL): Promise<Response> =>
-    handlePairApproval(request, url, { approvals, now, sameSecret, send, issueToken })
+    handlePairApproval(request, url, {
+      approvals,
+      now,
+      sameSecret,
+      send,
+      suggestName: (socket) => registry.suggestName(socket.data),
+      issueToken,
+    })
 
   const issuePairing = (name?: string): PairingCode => {
     if (name !== undefined && !isBrowserName(name)) {

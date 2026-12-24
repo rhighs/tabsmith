@@ -40,9 +40,10 @@ function createFixture(options?: {
     send: (target: MockSocket, payload: unknown) => {
       sent.push({ socket: target, payload })
     },
-    issueToken: async (target: MockSocket) => {
+    suggestName: () => "chrome",
+    issueToken: async (target: MockSocket, name = "chrome") => {
       issued.push(target)
-      return "issued-token"
+      return name
     },
   }
 
@@ -134,7 +135,9 @@ describe("bridge-pair", () => {
     expect(html).toContain('<main data-tone="connected">')
     expect(html).toContain('<div class="eyebrow" data-tone="connected"><i></i>Connected</div>')
     expect(html).toContain("<h1>Connected</h1>")
-    expect(html).toContain('<p class="ok">Tabsmith is connected. You can close this tab.</p>')
+    expect(html).toContain(
+      '<p class="ok">Tabsmith is connected as chrome. You can close this tab.</p>',
+    )
     expect(fixture.issued).toEqual([fixture.socket])
     expect(fixture.sent).toEqual([])
     expect(fixture.approvals.has(fixture.id)).toBe(false)

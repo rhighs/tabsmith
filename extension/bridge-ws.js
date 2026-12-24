@@ -1,6 +1,12 @@
 import { delay } from "./cdp.js"
+import { browserLabel, readInstallId } from "./identity.js"
 
 const DEFAULT_PORT = 47389
+
+const UNPAIR_TIMEOUT_MS = 2_000
+
+const REPLACED_REASON =
+  "this browser connected a second time; click Take over to use this connection"
 
 const VALID_PAUSE_REASONS = new Set(["user", "replaced", "auth-fail"])
 
@@ -11,16 +17,65 @@ const normalizeError = (error) => (typeof error === "string" && error.length > 0
 const normalizeDiskVersion = (version) =>
   typeof version === "string" && version.length > 0 ? version : null
 
+const normalizeBrowserName = (name) => (typeof name === "string" && name.length > 0 ? name : null)
+
 const CAPABILITIES = [
-  "page.text",
-  "page.navigate",
+  "tabs.list",
+  "tabs.open",
+  "tabs.close",
+  "tabs.group",
+  "tabs.activate",
+  "session.close",
+  "page.snapshot",
+  "page.pointer",
   "page.pointer.selector",
-  "page.screenshot",
+  "page.scroll",
+  "page.key",
+  "page.upload",
+  "page.batch",
+  "page.fill",
+  "page.text",
   "page.eval",
   "page.viewport",
+  "page.navigate",
+  "page.screenshot",
+  "page.copy",
+  "page.dialog",
+  "page.console",
+  "page.network",
   "page.networkBody",
-  "tabs.activate",
+  "extension.reload",
 ]
+
+const socketUrl = (port) => `ws://127.0.0.1:${port}/ws`
+
+function removeFromDaemon(port, auth) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(socketUrl(port))
+    let reached = false
+    const finish = (removed) => {
+      clearTimeout(timer)
+      ws.onclose = null
+      ws.close()
+      resolve({ reached, removed })
+    }
+    const timer = setTimeout(() => finish(false), UNPAIR_TIMEOUT_MS)
+    ws.onopen = () => {
+      reached = true
+      ws.send(JSON.stringify(auth))
+    }
+    ws.onmessage = (event) => {
+      const message = JSON.parse(event.data)
+      if (message.t === "auth-ok") {
+        ws.send(JSON.stringify({ t: "unpair" }))
+      }
+      if (message.t === "auth-fail") {
+        finish(true)
+      }
+    }
+    ws.onclose = (event) => finish(event.code === 1000 && event.reason === "unpaired")
+  })
+}
 
 export function createBridgeClient(handleRequest, options = {}) {
   const onStatusChange =
@@ -39,6 +94,7 @@ export function createBridgeClient(handleRequest, options = {}) {
     paired: false,
     connected: false,
     paused: false,
+    browserName: null,
     daemonReachable: null,
     connectedAt: null,
     diskVersion: null,
@@ -56,6 +112,7 @@ export function createBridgeClient(handleRequest, options = {}) {
     const stored = await chrome.storage.local.get([
       "port",
       "token",
+      "browserName",
       "paused",
       "pauseReason",
       "lastError",
@@ -65,9 +122,10 @@ export function createBridgeClient(handleRequest, options = {}) {
         ? stored.port
         : DEFAULT_PORT
     const token = typeof stored.token === "string" && stored.token.length > 0 ? stored.token : null
+    const browserName = normalizeBrowserName(stored.browserName)
     const pauseReason = normalizePauseReason(stored.pauseReason)
     const lastError = normalizeError(stored.lastError)
-    return { port, token, paused: stored.paused === true, pauseReason, lastError }
+    return { port, token, browserName, paused: stored.paused === true, pauseReason, lastError }
   }
 
   async function setPaused(next, reason = "user", error = null) {
@@ -156,11 +214,12 @@ export function createBridgeClient(handleRequest, options = {}) {
     if (epoch !== stateEpoch) {
       return
     }
-    const { port, token, paused: storedPaused, pauseReason, lastError } = await settings()
+    const stored = await settings()
     if (epoch !== stateEpoch) {
       return
     }
-    if (paused || storedPaused) {
+    const { port, token, browserName, pauseReason, lastError } = stored
+    if (paused || stored.paused) {
       paused = true
       if (pauseReason === "auth-fail" || status.phase === "error") {
         publish({
@@ -176,19 +235,18 @@ export function createBridgeClient(handleRequest, options = {}) {
       if (pauseReason === "replaced" || status.phase === "replaced") {
         publish({
           bridgePort: port,
+          browserName,
           paired: Boolean(token),
           paused: true,
           connected: false,
           phase: "replaced",
-          error:
-            lastError ??
-            status.error ??
-            "replaced by another browser profile; click Take over to reconnect",
+          error: lastError ?? status.error ?? REPLACED_REASON,
         })
         return
       }
       publish({
         bridgePort: port,
+        browserName,
         paired: Boolean(token),
         paused: true,
         connected: false,
@@ -197,8 +255,13 @@ export function createBridgeClient(handleRequest, options = {}) {
       })
       return
     }
+    const installId = await readInstallId()
+    if (epoch !== stateEpoch) {
+      return
+    }
     publish({
       bridgePort: port,
+      browserName,
       phase: "connecting",
       paused: false,
       error: null,
@@ -207,7 +270,7 @@ export function createBridgeClient(handleRequest, options = {}) {
 
     let ws
     try {
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws`)
+      ws = new WebSocket(socketUrl(port))
     } catch (error) {
       publish({ phase: "error", connected: false, daemonReachable: false, error: String(error) })
       return
@@ -232,16 +295,16 @@ export function createBridgeClient(handleRequest, options = {}) {
       if (pendingPairCode) {
         const code = pendingPairCode
         pendingPairCode = null
-        send({ t: "pair", code })
+        send({ t: "pair", code, installId, label: browserLabel() })
         return
       }
       if (pendingPairRequest) {
         pendingPairRequest = false
-        send({ t: "pair-request" })
+        send({ t: "pair-request", installId, label: browserLabel() })
         return
       }
       if (token) {
-        send({ t: "auth", token })
+        send({ t: "auth", token, installId })
       }
     }
 
@@ -261,8 +324,10 @@ export function createBridgeClient(handleRequest, options = {}) {
           return
         case "pong":
           return
-        case "auth-ok":
+        case "auth-ok": {
+          const name = normalizeBrowserName(message.browser)
           publish({
+            browserName: name,
             paired: true,
             connected: true,
             paused: false,
@@ -273,14 +338,18 @@ export function createBridgeClient(handleRequest, options = {}) {
             error: null,
           })
           hello()
+          await trackStorageWrite(chrome.storage.local.set({ browserName: name }))
           return
+        }
         case "pair-ok": {
           stateEpoch += 1
           const pairEpoch = stateEpoch
+          const name = normalizeBrowserName(message.browser)
           paused = false
           await trackStorageWrite(
             chrome.storage.local.set({
               token: message.token,
+              browserName: name,
               paused: false,
               pauseReason: null,
               lastError: null,
@@ -290,6 +359,7 @@ export function createBridgeClient(handleRequest, options = {}) {
             return
           }
           publish({
+            browserName: name,
             paired: true,
             connected: true,
             paused: false,
@@ -315,12 +385,13 @@ export function createBridgeClient(handleRequest, options = {}) {
           const persist = trackStorageWrite(
             Promise.all([
               setPaused(true, "auth-fail", reason),
-              chrome.storage.local.remove("token"),
+              chrome.storage.local.remove(["token", "browserName"]),
             ]),
           )
           clearReconnectTimer()
           publish({
             phase: "error",
+            browserName: null,
             connected: false,
             paired: false,
             paused: true,
@@ -367,8 +438,7 @@ export function createBridgeClient(handleRequest, options = {}) {
         return
       }
       if (event.code === 1001 && event.reason === "replaced by a new connection") {
-        const reason = "replaced by another browser profile; click Take over to reconnect"
-        void setPaused(true, "replaced", reason)
+        void setPaused(true, "replaced", REPLACED_REASON)
         clearReconnectTimer()
         publish({
           connected: false,
@@ -376,7 +446,7 @@ export function createBridgeClient(handleRequest, options = {}) {
           paused: true,
           daemonReachable: true,
           phase: "replaced",
-          error: reason,
+          error: REPLACED_REASON,
         })
         return
       }
@@ -438,11 +508,12 @@ export function createBridgeClient(handleRequest, options = {}) {
     if (!trimmed) {
       throw new Error("pairing code is required")
     }
+    const installId = await readInstallId()
     await setPaused(false)
     pendingPairRequest = false
     if (socket && socket.readyState === WebSocket.OPEN) {
       pendingPairCode = null
-      send({ t: "pair", code: trimmed })
+      send({ t: "pair", code: trimmed, installId, label: browserLabel() })
       return
     }
     pendingPairCode = trimmed
@@ -456,11 +527,12 @@ export function createBridgeClient(handleRequest, options = {}) {
   }
 
   async function requestApproval() {
+    const installId = await readInstallId()
     await setPaused(false)
     pendingPairCode = null
     if (socket && socket.readyState === WebSocket.OPEN) {
       pendingPairRequest = false
-      send({ t: "pair-request" })
+      send({ t: "pair-request", installId, label: browserLabel() })
       return
     }
     pendingPairRequest = true
@@ -473,6 +545,30 @@ export function createBridgeClient(handleRequest, options = {}) {
     }
   }
 
+  async function unpair() {
+    await setPaused(true, "user")
+    closeCurrentSocket()
+    const { port, token } = await settings()
+    const { reached, removed } = await removeFromDaemon(port, {
+      t: "auth",
+      token,
+      installId: await readInstallId(),
+    })
+    await trackStorageWrite(chrome.storage.local.remove(["token", "browserName"]))
+    publish({
+      browserName: null,
+      paired: false,
+      connected: false,
+      paused: true,
+      daemonReachable: reached,
+      connectedAt: null,
+      diskVersion: null,
+      phase: "unpaired",
+      error: null,
+    })
+    return removed
+  }
+
   return {
     getStatus: () => status,
     hasSocket: () => socket !== null,
@@ -482,5 +578,6 @@ export function createBridgeClient(handleRequest, options = {}) {
     closeCurrentSocket,
     pair,
     requestApproval,
+    unpair,
   }
 }

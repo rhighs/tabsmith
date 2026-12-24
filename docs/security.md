@@ -32,9 +32,19 @@ pairing, closing, or unpairing one leaves the others alone.
 - A request stays with the browser it started on. A read that is retried after a
   reconnect waits for that browser and never runs in another one.
 
-A browser is named when it pairs. The default is the product name, such as
-`chrome`, then `chrome-2`. Pairing the same browser profile again keeps its name
-and replaces its token. A name that another paired browser holds is refused.
+A browser is named when it pairs. The approval page has a name field, filled in
+with the product name, such as `chrome`, then `chrome-2`. A name is 1 to 32
+lowercase letters, digits or hyphens and starts with a letter or digit. A name
+that breaks this rule or that another paired browser holds is refused: the page
+says why and the request stays open. Pairing the same browser profile again
+suggests its current name and replaces its token. The popup shows the name.
+
+The daemon recognizes a profile by a random install id that the extension keeps
+in `chrome.storage.local`. Unpairing does not change this id.
+
+A request is sent only to an extension build that says it supports the method.
+Otherwise the call fails with a hint to reload the extension, and `status` and
+`doctor` report the build as stale. `extension reload` is always sent.
 
 ## Security
 
@@ -66,8 +76,10 @@ and replaces its token. A name that another paired browser holds is refused.
   `~/Downloads`, and the current working directory when not `/` or `$HOME`).
 - The extension popup has **Disconnect** (pauses reconnect and detaches all
   debugger sessions), per-tab and **Close all** controls for agent tabs, and
-  **Unpair** (with inline confirmation; clears pairing credential and detaches
-  all tabs).
+  **Unpair** (with inline confirmation; removes this browser from the daemon,
+  clears the pairing credential, and detaches all tabs). If the daemon does not
+  answer within 2 seconds, the extension still clears its credential and shows
+  the `tabsmith browsers remove <name>` command to run later.
 
 Session names are not secrets. They keep cooperating agents out of each other's
 tabs, but any local process that can call the daemon can use any session name,

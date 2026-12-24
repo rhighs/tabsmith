@@ -98,12 +98,17 @@ export const SAFE_RETRY_METHODS: ReadonlySet<string> = new Set([
   "page.networkBody",
 ])
 
-export const EXTENSION_CAPABILITIES = [
-  "page.text",
-  "page.navigate",
-  "page.pointer.selector",
-  "page.screenshot",
-] as const
+const POINTER_BY_SELECTOR = "page.pointer.selector"
+
+const ALWAYS_SENT = "extension.reload"
+
+export const EXTENSION_CAPABILITIES: readonly string[] = [...FORWARDABLE, POINTER_BY_SELECTOR]
+
+export const missingCapability = (
+  required: readonly string[],
+  extension: ExtensionInfo | undefined,
+): string | undefined =>
+  required.find((capability) => !extension?.capabilities?.includes(capability))
 
 export const isStaleExtension = (
   extension: ExtensionInfo | undefined,
@@ -112,7 +117,7 @@ export const isStaleExtension = (
   if (extension === undefined) {
     return false
   }
-  if (EXTENSION_CAPABILITIES.some((cap) => !extension.capabilities?.includes(cap))) {
+  if (missingCapability(EXTENSION_CAPABILITIES, extension) !== undefined) {
     return true
   }
   if (diskVersion !== undefined) {
@@ -126,33 +131,22 @@ export const isStaleExtension = (
 
 export const STALE_FAILURE = /unknown method|before initialization/
 
-export const requiredCapability = (method: string, params: unknown): string | undefined => {
-  if (method === "page.text") {
-    return "page.text"
+const pointsBySelector = (params: unknown): boolean => {
+  if (!isRecord(params) || typeof params.selector !== "string") {
+    return false
   }
-  if (method === "page.navigate") {
-    return "page.navigate"
+  const hasPoint = typeof params.x === "number" && typeof params.y === "number"
+  return !hasPoint && typeof params.ref !== "string"
+}
+
+export const requiredCapabilities = (method: string, params: unknown): readonly string[] => {
+  if (!FORWARDABLE.has(method) || method === ALWAYS_SENT) {
+    return []
   }
-  if (method === "page.screenshot") {
-    return "page.screenshot"
+  if (method === "page.pointer" && pointsBySelector(params)) {
+    return [method, POINTER_BY_SELECTOR]
   }
-  if (method !== "page.pointer" || !params || typeof params !== "object") {
-    return
-  }
-  if (
-    "x" in params &&
-    typeof params.x === "number" &&
-    "y" in params &&
-    typeof params.y === "number"
-  ) {
-    return
-  }
-  if ("ref" in params && typeof params.ref === "string") {
-    return
-  }
-  if ("selector" in params && typeof params.selector === "string") {
-    return "page.pointer.selector"
-  }
+  return [method]
 }
 
 export const staleExtensionError = (

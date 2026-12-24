@@ -482,21 +482,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true
     case "forget":
       bridge
-        .setPaused(true, "user")
-        .then(() => {
-          bridge.closeCurrentSocket()
-          return Promise.all([detachAllTabs(), chrome.storage.local.remove("token")])
-        })
-        .then(() => {
-          bridge.publish({
-            paired: false,
-            connected: false,
-            paused: true,
-            phase: "unpaired",
-            diskVersion: null,
-            error: null,
-          })
-          sendResponse({ ok: true })
+        .unpair()
+        .then(async (removed) => {
+          await detachAllTabs()
+          sendResponse({ ok: true, removed })
         })
         .catch(replyError(sendResponse))
       return true

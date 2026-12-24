@@ -108,6 +108,9 @@
         letter-spacing: -0.02em;
         font: 600 15px/1.45 var(--font-display);
       }
+      #browser-name {
+        margin-right: auto;
+      }
       h1 img {
         display: block;
         border-radius: var(--radius-sm);
@@ -186,6 +189,7 @@
         background: var(--tone-bg, var(--color-w-rest));
         color: var(--tone-fg, var(--tone, var(--color-sec)));
         font: 400 12px/1.4 var(--font-text);
+        white-space: pre-line;
       }
       .card {
         background: var(--tone-bg, var(--color-sheet));
@@ -522,6 +526,7 @@
   <body>
     <header>
       <h1><img src="icons/icon-32.png" alt="" width="20" height="20" /> Tabsmith</h1>
+      <span id="browser-name" class="footer-meta truncate"></span>
       <span id="badge" class="pill badge" data-tone="idle" data-pulsing="false">
         <span class="dot" aria-hidden="true"></span>
         <span id="badge-label">Loading</span>

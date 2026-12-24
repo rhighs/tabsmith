@@ -261,6 +261,10 @@ function configureButton(button, action) {
 function render(status) {
   const model = derivePopupModel(status)
 
+  const browserName = el("browser-name")
+  browserName.textContent = model.browserName ?? ""
+  browserName.title = model.browserName ?? ""
+
   const badge = el("badge")
   badge.dataset.tone = model.tone
   badge.dataset.pulsing = model.pulsing ? "true" : "false"
@@ -565,12 +569,22 @@ el("unpair-confirm").addEventListener("click", () => {
   void runAction(
     "forget",
     async () => {
+      const name = lastStatus?.browserName
       const response = await sendCommand({ type: "forget" })
       if (!response) {
         setUnpairConfirming(false)
         return false
       }
-      showNotice("Unpaired this Chrome profile.", "info", 3000)
+      if (response.removed) {
+        showNotice(`Unpaired ${name ?? "this browser"}.`, "info", 3000)
+        return true
+      }
+      const command = name ? `tabsmith browsers remove ${name}` : "tabsmith browsers"
+      showNotice(
+        `Unpaired here, but the daemon did not confirm it. To remove it there, run:\n${command}`,
+        "caution",
+        0,
+      )
       return true
     },
     { delayMs: 250 },
