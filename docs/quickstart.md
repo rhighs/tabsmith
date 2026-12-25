@@ -61,9 +61,9 @@ The extension ID is pinned by the manifest key: `moobnapcoklddmjmhbgpmpibpmjfimd
 
 ## Pair and verify
 
-Open the **Tabsmith Browser Bridge** popup in Chrome and click **Connect to Tabsmith**. A local approval page opens on `127.0.0.1`. Click **Allow Tabsmith** to store a durable pairing token.
+Open the Tabsmith popup in Chrome and click **Connect**. A page opens on `127.0.0.1`. Name the browser there and click **Allow**.
 
-For terminals and headless environments, use the pairing code flow:
+To pair with a code instead, run this and type the code into the popup under **Use a pairing code**:
 
 ```bash
 tabsmith pair

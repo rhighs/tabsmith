@@ -8,14 +8,13 @@ flowchart LR
 ```
 
 The extension runs beside your normal Chrome profile. The tabs it opens join a
-yellow `Tabsmith` group in the background so you can see what agents are doing
+grey `Tabsmith` group in the background so you can see what agents are doing
 without losing focus. Clicks and typing go through CDP input events, not
 `element.click()`.
 
-One lightweight local daemon (`tabsmith daemon`) owns the WebSocket bridge on
+One local daemon (`tabsmith daemon`) owns the WebSocket bridge on
 `127.0.0.1:47389` and writes a mode `0600` owner record with a random control
-token. CLI invocations proxy directly to the daemon over `/rpc` without fighting
-over the port or stealing ownership.
+token. CLI commands send their requests to it over `/rpc`.
 
 The daemon keeps several browsers and Chrome profiles connected at once. Each
 paired browser has its own name, token, socket, and pending requests, so
@@ -80,12 +79,12 @@ Otherwise the call fails with a hint to reload the extension, and `status` and
 - Local file uploads (`tabsmith upload`) validate every path via `realpath`
   against `TABSMITH_UPLOAD_DIRS` (defaulting to `~/.local/share/tabsmith/uploads`,
   `~/Downloads`, and the current working directory when not `/` or `$HOME`).
-- The extension popup has **Disconnect** (pauses reconnect and detaches all
-  debugger sessions), per-tab and **Close all** controls for agent tabs, and
-  **Unpair** (with inline confirmation; removes this browser from the daemon,
-  clears the pairing credential, and detaches all tabs). If the daemon does not
-  answer within 2 seconds, the extension still clears its credential and shows
-  the `tabsmith browsers remove <name>` command to run later.
+- In the popup, **Disconnect** detaches every tab and stays disconnected until
+  you click **Connect**. **Close all** closes the agent tabs. **Unpair** asks
+  once, then removes this browser from the daemon, clears its token, and detaches
+  every tab. If the daemon does not answer within 2 seconds, the extension still
+  clears its token and shows the `tabsmith browsers remove <name>` command to run
+  later.
 
 Session names are not secrets. They keep cooperating agents out of each other's
 tabs, but any local process that can call the daemon can use any session name,

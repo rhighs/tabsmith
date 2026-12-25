@@ -10,7 +10,7 @@ One gate runs Biome formatting and lint, the `ast-grep` zero-comment scan, stric
 bun run e2e:chrome
 ```
 
-The acceptance run loads the extension into a throwaway Chrome profile, pairs and names it on the local approval page, unpairs it from the popup, and exercises snapshots, pointer actions, form fills, batches, native JS dialogs, console and network telemetry, scrolling, native `<select>` controls, history navigation, parallel sessions, tab ownership across sessions, tab auto-close, the agent pointer, and recovery after a service restart and a service worker stop.
+The acceptance run loads the extension into a throwaway Chrome profile, pairs and names it on the local approval page, unpairs it from the popup, and exercises snapshots, pointer actions, form fills, batches, native JS dialogs, console and network telemetry, scrolling, native `<select>` controls, history navigation, everything a click can set off, parallel sessions, tab ownership across sessions, tab auto-close, the agent pointer, and recovery after a service restart and a service worker stop.
 
 It starts Google Chrome from `/Applications` by default. Set `E2E_CHROME` to run another Chromium binary, `E2E_CHROME_ARGS` to add space-separated browser flags, and `E2E_PORT` to move the bridge off port 47389. Set `E2E_SHOTS` to a folder to keep the screenshots of the agent pointer.
 
@@ -28,18 +28,7 @@ The repository follows the Superaligned guideline catalog. The scopes, ceilings,
 
 Tabsmith follows [Semantic Versioning](https://semver.org) (`X.Y.Z`). `package.json` holds the single product version, mirrored into `extension/manifest.json` (`version` holds the numeric `X.Y.Z` core required by Chrome; `version_name` holds the full SemVer string). The guards and release scripts fail on any drift.
 
-See [RELEASING.md](../RELEASING.md) for the full release procedure:
-
-```bash
-bun run release:prepare 0.4.3
-git-cliff --tag v0.4.3 -o CHANGELOG.md
-git add CHANGELOG.md && git commit -m "docs(release): update changelog for 0.4.3"
-git tag -a v0.4.3 -m v0.4.3
-git push origin main && git push origin v0.4.3
-bun run publish v0.4.3
-```
-
-`bun run publish vX.Y.Z` verifies the tag against both manifests, builds `tabsmith` for every release target, signs the darwin binaries, packages `tabsmith-browser-bridge-vX.Y.Z.zip`, generates `checksums.txt` and `latest.json`, and publishes the GitHub Release locally.
+[RELEASING.md](../RELEASING.md) has the steps.
 
 ## Chrome Web Store
 

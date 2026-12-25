@@ -1,6 +1,6 @@
 # CLI reference
 
-Tabsmith is a standalone CLI backed by a local bridge daemon (`tabsmith daemon`, managed on macOS via `tabsmith service`). Every command prints clean output to stdout and errors to stderr, exiting `1` on failure. Pass `--json` for structured JSON output and `--verbose` for bridge diagnostics on stderr.
+Every command prints its result to stdout and errors to stderr, and exits `1` on failure. Pass `--json` for structured JSON output and `--verbose` for bridge diagnostics on stderr.
 
 ```bash
 tabsmith doctor
@@ -81,7 +81,7 @@ tabsmith browsers remove personal
 ## Parallel agents, sessions, and focus
 
 - Pass the same `--session <id>` on every call (or set `TABSMITH_SESSION`) so parallel agents keep to their own tabs.
-- `open` opens tabs in the background (`active: false`) inside a single yellow `Tabsmith` group per window so agent work never steals your focus.
+- `open` opens tabs in the background (`active: false`) inside a single grey `Tabsmith` group per window so agent work never steals your focus.
 - Actions on the same tab run sequentially in a per-tab queue; actions on different tabs run concurrently.
 - Background tabs receive CDP focus emulation (`Emulation.setFocusEmulationEnabled`), so clicks, typing, scrolling, snapshots, `eval`, and screenshots work without switching the active tab.
 - Only actions touching the OS clipboard need temporary tab activation (`--clipboard`), serialized under a global clipboard lock. Prefer `copy --out <file>` to read element values without touching the clipboard.
@@ -111,11 +111,9 @@ The last call fails with `tab 12 belongs to another session; open a new tab or u
 
 While an agent works in a tab, Tabsmith draws two things over the page:
 
-- **A blue glow around the edge.** An agent is working in this tab.
-- **A blue pointer.** It moves to the place where the agent clicks, hovers, drags, types, or uses `key` or `scroll` on an element. A click also draws a ring. If the agent passed `--session <id>`, a small tag next to the pointer shows that name.
+- **A black frame around the edge.** An agent is working in this tab.
+- **A black pointer.** It moves to the place where the agent clicks, hovers, drags, types, or uses `key` or `scroll` on an element. A click also draws a ring. If the agent passed `--session <id>`, a small tag next to the pointer shows that name.
 
-The agent does not see any of this. `snapshot`, `text`, `--ax` and `screenshot` leave it out, and clicks go through it to the page. Actions do not wait for the pointer, so a click can land a moment before the pointer arrives. Nothing is drawn while a tab is in the background or its window is minimized. When the tab is back on screen within 20 seconds of the last command, the glow appears and the pointer goes straight to the last place the agent used.
+The agent does not see any of this. `snapshot`, `text`, `--ax` and `screenshot` leave it out, and clicks go through it to the page. Actions do not wait for the pointer, so a click can land a moment before the pointer arrives. Nothing is drawn while a tab is in the background or its window is minimized. When the tab is back on screen within 20 seconds of the last command, the frame appears and the pointer goes straight to the last place the agent used.
 
-Tabsmith cannot tell when another window covers the browser completely. Some systems slow down drawing in a covered window, and a click there can then take up to a second longer.
-
-Pointer and glow fade out 20 seconds after the last command and come back with the next one. They are also removed when the debugger detaches. With "reduce motion" set in the operating system, the pointer jumps to its place and the ring does not grow.
+Pointer and frame fade out 20 seconds after the last command and come back with the next one. They are also removed when the debugger detaches. With "reduce motion" set in the operating system, the pointer jumps to its place and the ring does not grow.
