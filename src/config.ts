@@ -40,6 +40,11 @@ export function dataDir(): string {
   return path.join(os.homedir(), ".local", "share", APP_ID)
 }
 
+export function binaryPath(): string {
+  const dir = process.env.TABSMITH_INSTALL_DIR?.trim() || path.join(os.homedir(), ".local", "bin")
+  return path.join(dir, APP_ID)
+}
+
 export function stateFile(): string {
   const override = process.env.TABSMITH_STATE_FILE
   if (override) {

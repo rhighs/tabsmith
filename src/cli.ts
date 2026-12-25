@@ -32,6 +32,7 @@ import {
 } from "./cli-commands.ts"
 import { runDoctor } from "./cli-doctor.ts"
 import { runServiceCommand } from "./cli-service.ts"
+import { runUpdate } from "./cli-update.ts"
 import { extensionPath, VERSION } from "./config.ts"
 import { startDaemon } from "./runtime.ts"
 import * as browser from "./tools.ts"
@@ -63,6 +64,8 @@ const run = async (): Promise<number> => {
       return 0
     case "doctor":
       return runDoctor(flags)
+    case "update":
+      return runUpdate(flags)
     case "pair":
       return runPair(flags)
     case "browsers": {

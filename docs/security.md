@@ -71,6 +71,10 @@ Otherwise the call fails with a hint to reload the extension, and `status` and
 - Tab ownership survives a service worker restart. Reloading the extension or
   restarting the browser clears it, and tabs that stay open then belong to no
   session.
+- `tabsmith update` downloads from this repository's GitHub releases over HTTPS,
+  only when you run it, and installs nothing unless the SHA-256 digest matches.
+  The digest comes from the same release, so it catches a damaged download, not a
+  compromised GitHub account.
 - The compiled binary ignores `.env` and `bunfig.toml` in the folder it runs
   from, so an untrusted folder cannot run code through it or change its settings.
 - Local file uploads (`tabsmith upload`) validate every path via `realpath`

@@ -40,6 +40,8 @@ const BOOLEAN_FLAGS = new Set([
   "wheel",
   "mobile",
   "reset",
+  "check",
+  "no-restart",
 ])
 
 const KNOWN_FLAGS = new Set([
@@ -93,6 +95,7 @@ const KNOWN_FLAGS = new Set([
   "height",
   "dpr",
   "color-scheme",
+  "version",
 ])
 
 export type ParsedArgs = {
@@ -344,6 +347,9 @@ Usage:
   tabsmith service [install|start|stop|restart|uninstall|status] [--json]
                            Manage the macOS launchd bridge daemon
   tabsmith doctor [--json] Check daemon, plist, binary freshness, and extension health
+  tabsmith update [--check] [--version X.Y.Z] [--force] [--no-restart] [--json]
+                           Install the latest release, then restart the daemon and reload the
+                           extension
   tabsmith status [--json] Show bridge and extension state
   tabsmith pair [--name name]
                            Print a pairing code, wait for that pairing, and name the browser

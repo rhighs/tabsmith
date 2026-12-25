@@ -20,12 +20,14 @@ const CLI_STDOUT_FILES = new Set([
   "src/cli-commands.ts",
   "src/cli-service.ts",
   "src/cli-doctor.ts",
+  "src/cli-update.ts",
 ])
 
 export const REQUIRED_CLI_COMMANDS = [
   "daemon",
   "service",
   "doctor",
+  "update",
   "status",
   "pair",
   "browsers",

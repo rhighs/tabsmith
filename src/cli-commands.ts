@@ -69,7 +69,7 @@ export const failCommand = (message: string): number => {
   return 1
 }
 
-const failWith = (message: string, json: boolean): number => {
+export const failWith = (message: string, json: boolean): number => {
   if (!json) {
     return failCommand(message)
   }
@@ -456,6 +456,36 @@ export const runCopy = async (
   }
 }
 
+const RELOAD_POLL_MS = 150
+
+export const isBrowserConnected = async (
+  channel: ManagedBrowserChannel,
+  name: string | undefined,
+): Promise<boolean> => {
+  const current = await channel.status()
+  return name === undefined
+    ? current.connected
+    : shownBrowsers(current, name).some((entry) => entry.connected)
+}
+
+export const reloadBrowser = async (
+  channel: ManagedBrowserChannel,
+  name: string | undefined,
+): Promise<boolean> => {
+  await channel.request("extension.reload")
+  let sawDrop = false
+  const deadline = Date.now() + 6_000
+  while (Date.now() < deadline) {
+    await Bun.sleep(RELOAD_POLL_MS)
+    if (!(await isBrowserConnected(channel, name))) {
+      sawDrop = true
+    } else if (sawDrop) {
+      return true
+    }
+  }
+  return isBrowserConnected(channel, name)
+}
+
 export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<number> => {
   const json = flags.json === true
   const name = browserFromFlags(flags)
@@ -463,28 +493,7 @@ export const reloadExtension = async (flags: ParsedArgs["flags"]): Promise<numbe
   try {
     const { browsers = [] } = await channel.status()
     const target = name ?? (browsers.find((entry) => entry.connected) ?? browsers[0])?.name
-    const isConnected = async (): Promise<boolean> => {
-      const current = await channel.status()
-      return target === undefined
-        ? current.connected
-        : shownBrowsers(current, target).some((entry) => entry.connected)
-    }
-    await channel.request("extension.reload")
-    let sawDrop = false
-    let reconnected = false
-    const deadline = Date.now() + 6_000
-    while (Date.now() < deadline) {
-      await Bun.sleep(150)
-      if (!(await isConnected())) {
-        sawDrop = true
-      } else if (sawDrop) {
-        reconnected = true
-        break
-      }
-    }
-    if (!reconnected) {
-      reconnected = await isConnected()
-    }
+    const reconnected = await reloadBrowser(channel, target)
     if (json) {
       console.log(JSON.stringify({ ok: true, reconnected }, null, 2))
     } else {

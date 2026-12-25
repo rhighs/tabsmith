@@ -19,6 +19,19 @@ git clone https://github.com/rhighs/tabsmith.git && cd tabsmith
 
 This compiles the binary, symlinks `~/.local/bin/tabsmith` to `dist/tabsmith`, and links `extension/` into `~/.local/share/tabsmith/extension`. Run `bun run src/cli.ts --help` to invoke the source checkout directly.
 
+## Update
+
+```bash
+tabsmith update --check
+tabsmith update
+```
+
+`update` downloads the latest release, verifies its SHA-256 digest, checks that the new binary starts and reports the expected version, and only then replaces the binary and the extension folder. It then restarts the launchd daemon and reloads the extension in every connected browser, so run it when no agent is working, or pass `--no-restart` and do both later. Where it cannot restart the daemon, such as on Linux, it prints the pid to stop.
+
+The command arrived in 0.5.0. On an older version, run the install command again.
+
+A source checkout updates with `git pull && ./scripts/install.sh`. `tabsmith update --force` replaces its links with the release and leaves the checkout alone.
+
 ## Keep the bridge running
 
 On macOS, run the local bridge daemon under launchd:

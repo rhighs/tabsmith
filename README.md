@@ -43,6 +43,8 @@ tabsmith service install
 
 Load the unpacked extension in Chrome (`chrome://extensions` > **Developer mode** > **Load unpacked**) from the directory printed by `tabsmith extension-path`, open the **Tabsmith Browser Bridge** popup, click **Connect to Tabsmith**, approve on the local page, and verify with `tabsmith doctor`.
 
+Update later with `tabsmith update`, or look first with `tabsmith update --check`. The command arrived in 0.5.0, so on an older version run the install command again.
+
 Building from source: `git clone https://github.com/rhighs/tabsmith.git && cd tabsmith && ./scripts/install.sh`.
 
 ## Agent setup prompt

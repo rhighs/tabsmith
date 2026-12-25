@@ -1,8 +1,16 @@
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { APP_ID } from "./config.ts"
+import { APP_ID, binaryPath } from "./config.ts"
 
 export type ServicePlan = {
   readonly label: string
@@ -25,10 +33,7 @@ const serviceStderrPath = (): string =>
   path.join(os.homedir(), "Library", "Logs", `${APP_ID}.stderr.log`)
 
 const localBinary = (): string | undefined => {
-  const installDir = process.env.TABSMITH_INSTALL_DIR?.trim()
-  const dir =
-    installDir && installDir.length > 0 ? installDir : path.join(os.homedir(), ".local", "bin")
-  const binary = path.join(dir, APP_ID)
+  const binary = binaryPath()
   return existsSync(binary) ? binary : undefined
 }
 
@@ -178,6 +183,17 @@ export const writePlist = (plan: ServicePlan): void => {
   )
   writeFileSync(temp, plist(plan), "utf8")
   renameSync(temp, plan.plistPath)
+}
+
+export const serviceRuns = (plan: ServicePlan, binary: string): boolean => {
+  if (!existsSync(plan.plistPath)) {
+    return false
+  }
+  const program =
+    /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(
+      readFileSync(plan.plistPath, "utf8"),
+    )?.[1] ?? ""
+  return existsSync(program) && realpathSync(program) === realpathSync(binary)
 }
 
 export const removePlist = (plan: ServicePlan): void => {
