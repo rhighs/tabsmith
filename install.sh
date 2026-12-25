@@ -114,6 +114,6 @@ cat <<EOF
 Next:
   tabsmith service install
   Load unpacked extension in chrome://extensions from: ${DATA_DIR}/extension
-  Open the Tabsmith Browser Bridge popup and click Connect to Tabsmith
+  Open the Tabsmith popup and click Connect
   Update later with: tabsmith update
 EOF
