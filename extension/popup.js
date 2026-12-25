@@ -11,17 +11,19 @@ let unpairTimer = null
 let currentPrimaryId = null
 let currentSecondaryId = null
 
+const codeSection = el("code-section")
+const codeInput = el("code")
+const pairButton = el("pair")
+
+const tabCount = (n) => (n === 0 ? "No agent tabs" : `${n} agent tab${n === 1 ? "" : "s"}`)
 const isAnyPending = () => pendingAction !== null
 const isPendingAction = (actionId) => pendingAction !== null && pendingAction.id === actionId
 
-function setButtonPending(button, pending) {
-  if (pending) {
-    button.dataset.pending = "true"
-    button.setAttribute("aria-busy", "true")
-  } else {
-    delete button.dataset.pending
-    button.removeAttribute("aria-busy")
-  }
+function setButton(button, label, actionId, enabled = true) {
+  const pending = isPendingAction(actionId)
+  button.textContent = pending ? getPendingActionLabel(actionId) : label
+  button.disabled = isAnyPending() || !enabled
+  button.setAttribute("aria-busy", String(pending))
 }
 
 const wait = (ms) =>
@@ -30,34 +32,18 @@ const wait = (ms) =>
   })
 
 function clearNotice() {
-  if (noticeTimer !== null) {
-    clearTimeout(noticeTimer)
-    noticeTimer = null
-  }
-  const node = el("notice")
-  if (node) {
-    node.hidden = true
-    node.textContent = ""
-  }
+  clearTimeout(noticeTimer)
+  el("notice").hidden = true
 }
 
-function showNotice(text, tone = "info", durationMs = 3500) {
-  if (noticeTimer !== null) {
-    clearTimeout(noticeTimer)
-    noticeTimer = null
-  }
+function showNotice(text, tone = "idle", durationMs = 3500) {
+  clearNotice()
   const node = el("notice")
-  if (!node) {
-    return
-  }
   node.textContent = text
   node.dataset.tone = tone
   node.hidden = false
   if (durationMs > 0) {
-    noticeTimer = setTimeout(() => {
-      noticeTimer = null
-      node.hidden = true
-    }, durationMs)
+    noticeTimer = setTimeout(clearNotice, durationMs)
   }
 }
 
@@ -71,30 +57,16 @@ async function sendCommand(message, errorPrefix = "") {
 }
 
 function syncUnpairControls() {
-  const unpairing = isPendingAction("forget")
-  const busy = isAnyPending()
-  const unpairBtn = el("unpair")
-  const cancelBtn = el("unpair-cancel")
-  const confirmBtn = el("unpair-confirm")
-
-  unpairBtn.hidden = unpairConfirming
-  cancelBtn.hidden = !unpairConfirming
-  confirmBtn.hidden = !unpairConfirming
-
-  unpairBtn.disabled = busy
-  cancelBtn.disabled = busy
-  confirmBtn.disabled = busy
-  confirmBtn.textContent = unpairing
-    ? getPendingActionLabel("forget", "Confirm unpair")
-    : "Confirm unpair"
-  setButtonPending(confirmBtn, unpairing)
+  el("unpair").hidden = unpairConfirming
+  el("unpair-cancel").hidden = !unpairConfirming
+  el("unpair-confirm").hidden = !unpairConfirming
+  el("unpair").disabled = isAnyPending()
+  el("unpair-cancel").disabled = isAnyPending()
+  setButton(el("unpair-confirm"), "Confirm unpair", "forget")
 }
 
 function setUnpairConfirming(confirming) {
-  if (unpairTimer !== null) {
-    clearTimeout(unpairTimer)
-    unpairTimer = null
-  }
+  clearTimeout(unpairTimer)
   unpairConfirming = confirming
   syncUnpairControls()
   if (confirming && !isPendingAction("forget")) {
@@ -107,27 +79,18 @@ function setUnpairConfirming(confirming) {
 }
 
 function syncTabRowsPending(list) {
-  const busy = isAnyPending()
-  const activeTabId =
-    pendingAction !== null && typeof pendingAction.tabId === "number"
-      ? String(pendingAction.tabId)
-      : null
-  for (const item of list.children) {
-    const rowPending = activeTabId !== null && item.dataset.tabId === activeTabId
-    if (rowPending) {
-      item.dataset.pending = "true"
-    } else {
-      delete item.dataset.pending
-    }
-    for (const button of item.querySelectorAll("button")) {
-      button.disabled = busy
-      if (rowPending) {
-        button.setAttribute("aria-busy", "true")
-      } else {
-        button.removeAttribute("aria-busy")
-      }
-    }
+  for (const button of list.querySelectorAll("button")) {
+    const tabId = Number(button.closest("li").dataset.tabId)
+    button.disabled = isAnyPending()
+    button.setAttribute("aria-busy", String(pendingAction?.tabId === tabId))
   }
+}
+
+const textNode = (className, text) => {
+  const node = document.createElement("span")
+  node.className = className
+  node.textContent = text
+  return node
 }
 
 function buildTabItem(tab) {
@@ -147,55 +110,15 @@ function buildTabItem(tab) {
     )
   })
 
-  const dot = document.createElement("span")
-  dot.className = "dot tab-dot"
-  dot.dataset.attached = tab.attached ? "true" : "false"
-  dot.title = tab.attached ? "Debugger attached" : "Idle agent tab"
-
-  const textWrap = document.createElement("span")
-  textWrap.className = "col tab-text"
-
-  const name = document.createElement("span")
-  name.className = "tab-name truncate"
-  name.textContent = tab.title || "Untitled tab"
-  textWrap.append(name)
-
-  const host = formatHost(tab.url)
-  if (host || tab.sessionId || tab.keepOpen) {
-    const sub = document.createElement("span")
-    sub.className = "tab-sub"
-
-    if (host) {
-      const hostNode = document.createElement("span")
-      hostNode.className = "tab-host truncate"
-      hostNode.textContent = host
-      sub.append(hostNode)
-    }
-
-    if (tab.sessionId) {
-      const sessionNode = document.createElement("span")
-      sessionNode.className = "pill tab-session truncate"
-      sessionNode.textContent = tab.sessionId
-      sessionNode.title = `Session ${tab.sessionId}`
-      sub.append(sessionNode)
-    }
-
-    if (tab.keepOpen) {
-      const keptNode = document.createElement("span")
-      keptNode.className = "pill tab-kept"
-      keptNode.textContent = "kept"
-      keptNode.title = "Kept open when session ends"
-      sub.append(keptNode)
-    }
-
-    textWrap.append(sub)
-  }
-
-  focusBtn.append(dot, textWrap)
+  const sub = document.createElement("span")
+  sub.className = "tab-sub"
+  const owner = [tab.sessionId, tab.keepOpen ? "kept open" : null].filter(Boolean).join(", ")
+  sub.append(textNode("truncate", formatHost(tab.url)), textNode("truncate", owner))
+  focusBtn.append(textNode("truncate", tab.title || "Untitled tab"), sub)
 
   const closeBtn = document.createElement("button")
   closeBtn.type = "button"
-  closeBtn.className = "text-btn danger tab-close"
+  closeBtn.className = "text tab-close"
   closeBtn.textContent = "×"
   closeBtn.setAttribute("aria-label", `Close ${tab.title || "agent tab"}`)
   closeBtn.addEventListener("click", () => {
@@ -212,136 +135,70 @@ function buildTabItem(tab) {
 
 function renderTabs(tabs) {
   const list = el("tabs-list")
-  const empty = el("tabs-empty")
   const closeAll = el("close-all-tabs")
-  const closingAll = isPendingAction("close-all-tabs")
-
-  el("tabs-count").textContent = String(tabs.length)
+  el("tabs-count").textContent = tabCount(tabs.length)
   closeAll.hidden = tabs.length === 0
-  closeAll.textContent = closingAll
-    ? getPendingActionLabel("close-all-tabs", "Close all")
-    : "Close all"
-  closeAll.disabled = isAnyPending()
-  setButtonPending(closeAll, closingAll)
-  empty.hidden = tabs.length > 0
+  setButton(closeAll, "Close all", "close-all-tabs")
   list.hidden = tabs.length === 0
 
-  const nextKey = tabs
-    .map(
-      (tab) =>
-        `${tab.id}:${tab.attached ? 1 : 0}:${tab.sessionId ?? ""}:${tab.keepOpen ? 1 : 0}:${tab.title}:${tab.url}`,
-    )
-    .join("|")
+  const nextKey = JSON.stringify(
+    tabs.map((tab) => [tab.id, tab.sessionId, tab.keepOpen, tab.title, tab.url]),
+  )
   if (nextKey !== lastTabsKey) {
     lastTabsKey = nextKey
-    list.textContent = ""
-    for (const tab of tabs) {
-      list.append(buildTabItem(tab))
-    }
+    list.replaceChildren(...tabs.map(buildTabItem))
   }
-
   syncTabRowsPending(list)
 }
 
 function configureButton(button, action) {
+  button.hidden = !action
   if (!action) {
-    button.hidden = true
-    setButtonPending(button, false)
     return null
   }
-  const pending = isPendingAction(action.id)
-  button.hidden = false
-  button.textContent = pending ? getPendingActionLabel(action.id, action.label) : action.label
-  button.className = action.variant === "primary" ? "action-btn" : "action-btn secondary"
-  button.disabled = isAnyPending()
-  setButtonPending(button, pending)
+  button.className = action.variant
+  setButton(button, action.label, action.id)
   return action.id
 }
 
 function render(status) {
   const model = derivePopupModel(status)
 
-  const browserName = el("browser-name")
-  browserName.textContent = model.browserName ?? ""
-  browserName.title = model.browserName ?? ""
+  el("browser-name").textContent = model.browserName ?? ""
+  el("browser-name").title = model.browserName ?? ""
+  el("status").textContent = model.statusLabel
+  el("status").dataset.tone = model.tone
 
-  const badge = el("badge")
-  badge.dataset.tone = model.tone
-  badge.dataset.pulsing = model.pulsing ? "true" : "false"
-  el("badge-label").textContent = model.badgeLabel
-
-  const staleBanner = el("stale-banner")
-  const reloadBtn = el("reload-extension")
+  el("stale-banner").hidden = !model.staleBuild
   if (model.staleBuild) {
-    staleBanner.hidden = false
     el("stale-headline").textContent = model.staleBuild.headline
-    el("stale-detail").textContent = model.staleBuild.detail
-    const reloading = isPendingAction(model.staleBuild.action.id)
-    reloadBtn.textContent = reloading
-      ? getPendingActionLabel(model.staleBuild.action.id, model.staleBuild.action.label)
-      : model.staleBuild.action.label
-    reloadBtn.disabled = isAnyPending()
-    setButtonPending(reloadBtn, reloading)
-  } else {
-    staleBanner.hidden = true
-    setButtonPending(reloadBtn, false)
+    setButton(el("reload-extension"), model.staleBuild.action.label, model.staleBuild.action.id)
   }
 
-  const stateCard = el("state-card")
-  if (model.headline) {
-    stateCard.hidden = false
-    stateCard.dataset.tone = model.tone
-    el("state-headline").textContent = model.headline
-    const detailNode = el("state-detail")
-    detailNode.textContent = model.detail ?? ""
-    detailNode.hidden = !model.detail
-    const hintBtn = el("hint-command")
-    if (model.hintCommand) {
-      hintBtn.hidden = false
-      el("hint-command-text").textContent = model.hintCommand
-    } else {
-      hintBtn.hidden = true
-    }
-  } else {
-    stateCard.hidden = true
-  }
+  el("state").hidden = !model.headline
+  el("state-headline").textContent = model.headline ?? ""
+  el("state-detail").textContent = model.detail ?? ""
+  el("state-detail").hidden = !model.detail
+  el("hint-command-text").textContent = model.hintCommand ?? ""
+  el("hint-command").hidden = !model.hintCommand
 
-  const tabsCard = el("tabs-card")
-  tabsCard.hidden = !model.showAgentTabs
-  if (model.showAgentTabs) {
-    const activityMeta = el("activity-meta")
-    const showActivityMeta = model.agentTabs.length === 0 && Boolean(model.activityLabel)
-    activityMeta.textContent = showActivityMeta ? (model.activityLabel ?? "") : ""
-    activityMeta.hidden = !showActivityMeta
-    renderTabs(model.agentTabs)
-  } else {
-    lastTabsKey = ""
-  }
+  el("tabs").hidden = !model.showAgentTabs
+  renderTabs(model.agentTabs)
 
   currentPrimaryId = configureButton(el("primary-action"), model.primaryAction)
   currentSecondaryId = configureButton(el("secondary-action"), model.secondaryAction)
   el("actions").hidden = currentPrimaryId === null && currentSecondaryId === null
 
-  const codeSection = el("code-section")
   codeSection.hidden = !model.showPairingCode
-  if (!model.showPairingCode) {
-    codeSection.open = false
-  }
+  codeSection.open &&= model.showPairingCode
   syncPairButton()
 
-  const metaParts = [`127.0.0.1:${model.port}`]
-  if (model.version) {
-    metaParts.push(`v${model.version}`)
-  }
-  el("footer-meta").textContent = metaParts.join(" · ")
-
-  const unpairArea = el("unpair-area")
-  unpairArea.hidden = !model.showUnpair
-  if (!model.showUnpair) {
+  el("version").textContent = model.version ?? ""
+  el("unpair-area").hidden = !model.showUnpair
+  if (unpairConfirming && !model.showUnpair) {
     setUnpairConfirming(false)
-  } else {
-    syncUnpairControls()
   }
+  syncUnpairControls()
 }
 
 async function fetchStatus() {
@@ -400,17 +257,10 @@ async function executeNamedAction(actionId) {
   }
   switch (actionId) {
     case "connect":
-      showNotice("Opening approval tab…", "info", 4000)
+      clearNotice()
       await runAction(
         "connect",
-        async () => {
-          const response = await sendCommand({ type: "pair-request" }, "Pairing failed: ")
-          if (!response) {
-            return false
-          }
-          showNotice("Approve Tabsmith in the tab that opened.", "info", 5000)
-          return true
-        },
+        async () => Boolean(await sendCommand({ type: "pair-request" }, "Pairing failed: ")),
         { delayMs: 500 },
       )
       return
@@ -464,34 +314,17 @@ el("secondary-action").addEventListener("click", () => {
 el("close-all-tabs").addEventListener("click", () => {
   void runAction(
     "close-all-tabs",
-    async () => {
-      const response = await sendCommand({ type: "close-agent-tabs" })
-      if (!response) {
-        return false
-      }
-      if (typeof response.closed === "number") {
-        const label = response.closed === 1 ? "agent tab" : "agent tabs"
-        showNotice(`Closed ${response.closed} ${label}.`, "success", 3000)
-      }
-      return true
-    },
+    async () => Boolean(await sendCommand({ type: "close-agent-tabs" })),
     { delayMs: 250 },
   )
 })
 
-const codeSection = el("code-section")
-const codeInput = el("code")
-const pairButton = el("pair")
-
 function syncPairButton() {
-  const pairing = isPendingAction("pair")
   const digits = codeInput.value.replace(/\D/g, "").slice(0, 6)
   if (codeInput.value !== digits) {
     codeInput.value = digits
   }
-  pairButton.textContent = pairing ? getPendingActionLabel("pair", "Pair") : "Pair"
-  pairButton.disabled = digits.length !== 6 || isAnyPending()
-  setButtonPending(pairButton, pairing)
+  setButton(pairButton, "Pair", "pair", digits.length === 6)
 }
 
 async function submitPairCode() {
@@ -507,7 +340,6 @@ async function submitPairCode() {
         return false
       }
       codeInput.value = ""
-      showNotice("Paired with Tabsmith.", "success", 3000)
       return true
     },
     { delayMs: 400 },
@@ -538,9 +370,9 @@ el("hint-command").addEventListener("click", async () => {
   }
   try {
     await navigator.clipboard.writeText(command)
-    showNotice(`Copied "${command}"`, "success", 2500)
+    showNotice("Copied")
   } catch {
-    showNotice("Could not copy to clipboard.", "error", 3000)
+    showNotice("Could not copy the command", "error")
   }
 })
 
@@ -562,10 +394,7 @@ el("unpair-confirm").addEventListener("click", () => {
   if (isAnyPending()) {
     return
   }
-  if (unpairTimer !== null) {
-    clearTimeout(unpairTimer)
-    unpairTimer = null
-  }
+  clearTimeout(unpairTimer)
   void runAction(
     "forget",
     async () => {
@@ -576,12 +405,12 @@ el("unpair-confirm").addEventListener("click", () => {
         return false
       }
       if (response.removed) {
-        showNotice(`Unpaired ${name ?? "this browser"}.`, "info", 3000)
+        showNotice(`Unpaired ${name ?? "this browser"}`)
         return true
       }
       const command = name ? `tabsmith browsers remove ${name}` : "tabsmith browsers"
       showNotice(
-        `Unpaired here, but the daemon did not confirm it. To remove it there, run:\n${command}`,
+        `Unpaired here, but not in the daemon. To remove it there, run:\n${command}`,
         "caution",
         0,
       )

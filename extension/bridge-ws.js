@@ -96,7 +96,6 @@ export function createBridgeClient(handleRequest, options = {}) {
     paused: false,
     browserName: null,
     daemonReachable: null,
-    connectedAt: null,
     diskVersion: null,
     error: null,
     bridgePort: DEFAULT_PORT,
@@ -332,7 +331,6 @@ export function createBridgeClient(handleRequest, options = {}) {
             connected: true,
             paused: false,
             daemonReachable: true,
-            connectedAt: Date.now(),
             phase: "connected",
             diskVersion: normalizeDiskVersion(message.diskVersion),
             error: null,
@@ -364,7 +362,6 @@ export function createBridgeClient(handleRequest, options = {}) {
             connected: true,
             paused: false,
             daemonReachable: true,
-            connectedAt: Date.now(),
             phase: "connected",
             diskVersion: normalizeDiskVersion(message.diskVersion),
             error: null,
@@ -396,7 +393,6 @@ export function createBridgeClient(handleRequest, options = {}) {
             paired: false,
             paused: true,
             daemonReachable: true,
-            connectedAt: null,
             diskVersion: null,
             error: reason,
           })
@@ -431,7 +427,6 @@ export function createBridgeClient(handleRequest, options = {}) {
         const preserved = status.phase === "replaced" || status.phase === "error"
         publish({
           connected: false,
-          connectedAt: null,
           paused: true,
           phase: preserved ? status.phase : status.paired ? "paused" : "unpaired",
         })
@@ -442,7 +437,6 @@ export function createBridgeClient(handleRequest, options = {}) {
         clearReconnectTimer()
         publish({
           connected: false,
-          connectedAt: null,
           paused: true,
           daemonReachable: true,
           phase: "replaced",
@@ -451,12 +445,11 @@ export function createBridgeClient(handleRequest, options = {}) {
         return
       }
       if (event.code === 1000 && event.reason === "idle") {
-        publish({ connected: false, connectedAt: null, phase: "unpaired" })
+        publish({ connected: false, phase: "unpaired" })
         return
       }
       publish({
         connected: false,
-        connectedAt: null,
         phase: status.paired ? "reconnecting" : "unpaired",
       })
       scheduleReconnect(opened ? 50 : undefined)
@@ -561,7 +554,6 @@ export function createBridgeClient(handleRequest, options = {}) {
       connected: false,
       paused: true,
       daemonReachable: reached,
-      connectedAt: null,
       diskVersion: null,
       phase: "unpaired",
       error: null,

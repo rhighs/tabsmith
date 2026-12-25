@@ -62,44 +62,32 @@ function createFixture(options?: {
 }
 
 describe("bridge-pair", () => {
-  test("GET renders pending semantic tone, local bridge endpoint across distinct ports, and preserves approval state", async () => {
+  test("GET asks for approval and keeps the request open", async () => {
     const fixture = createFixture()
+    const url = new URL(`http://127.0.0.1:47389/pair/${fixture.id}?token=${fixture.token}`)
+    const response = await handlePairApproval(
+      new Request(url, { method: "GET" }),
+      url,
+      fixture.context,
+    )
 
-    for (const port of [47389, 51234]) {
-      const url = new URL(`http://127.0.0.1:${port}/pair/${fixture.id}?token=${fixture.token}`)
-      const response = await handlePairApproval(
-        new Request(url, { method: "GET" }),
-        url,
-        fixture.context,
-      )
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
 
-      expect(response.status).toBe(200)
-      expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
-
-      const html = await response.text()
-      expect(html).toContain('<main data-tone="pending">')
-      expect(html).toContain(
-        '<div class="eyebrow" data-tone="pending"><i></i>Pending approval</div>',
-      )
-      expect(html).toContain("<h1>Connect Tabsmith</h1>")
-      expect(html).toContain(
-        `<div class="endpoint"><span class="endpoint-label">Local bridge</span><code>127.0.0.1:${port}</code></div>`,
-      )
-      expect(html).toContain(`<form method="post" action="/pair/${fixture.id}">`)
-      expect(html).toContain(`<input type="hidden" name="token" value="${fixture.token}">`)
-      expect(html).toContain(
-        '<button class="allow" name="decision" value="allow">Allow Tabsmith</button>',
-      )
-      expect(html).toContain('<button class="deny" name="decision" value="deny">Deny</button>')
-      expect(html).not.toContain("!important")
-    }
+    const html = await response.text()
+    expect(html).toContain("<h1>Allow Tabsmith to control this browser?</h1>")
+    expect(html).toContain("read and act in any tab of this profile, signed in as you")
+    expect(html).toContain(`<form method="post" action="/pair/${fixture.id}">`)
+    expect(html).toContain(`<input type="hidden" name="token" value="${fixture.token}">`)
+    expect(html).toContain('<button class="allow" name="decision" value="allow">Allow</button>')
+    expect(html).toContain('<button class="deny" name="decision" value="deny">Deny</button>')
 
     expect(fixture.approvals.has(fixture.id)).toBe(true)
     expect(fixture.issued).toEqual([])
     expect(fixture.sent).toEqual([])
   })
 
-  test("GET falls back to default scheme port when URL omits explicit port and escapes interpolated attributes", async () => {
+  test("GET escapes interpolated attributes", async () => {
     const unsafeToken = 'tok"en<script>&1'
     const fixture = createFixture({ id: "req-escape", token: unsafeToken })
     const url = new URL(
@@ -113,12 +101,11 @@ describe("bridge-pair", () => {
 
     expect(response.status).toBe(200)
     const html = await response.text()
-    expect(html).toContain("<code>127.0.0.1:80</code>")
     expect(html).toContain('value="tok&quot;en&lt;script&gt;&amp;1"')
     expect(html).not.toContain(unsafeToken)
   })
 
-  test("POST allow renders connected tone, issues token, and removes approval entry", async () => {
+  test("POST allow names the browser, issues token, and removes approval entry", async () => {
     const fixture = createFixture()
     const url = new URL(`http://127.0.0.1:47389/pair/${fixture.id}`)
     const request = new Request(url, {
@@ -132,18 +119,14 @@ describe("bridge-pair", () => {
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
 
     const html = await response.text()
-    expect(html).toContain('<main data-tone="connected">')
-    expect(html).toContain('<div class="eyebrow" data-tone="connected"><i></i>Connected</div>')
-    expect(html).toContain("<h1>Connected</h1>")
-    expect(html).toContain(
-      '<p class="ok">Tabsmith is connected as chrome. You can close this tab.</p>',
-    )
+    expect(html).toContain("<h1>Connected as chrome</h1>")
+    expect(html).toContain("You can close this tab.")
     expect(fixture.issued).toEqual([fixture.socket])
     expect(fixture.sent).toEqual([])
     expect(fixture.approvals.has(fixture.id)).toBe(false)
   })
 
-  test("POST deny renders denied tone, notifies socket, and removes approval entry", async () => {
+  test("POST deny says so, notifies socket, and removes approval entry", async () => {
     const fixture = createFixture()
     const url = new URL(`http://127.0.0.1:47389/pair/${fixture.id}`)
     const request = new Request(url, {
@@ -157,18 +140,14 @@ describe("bridge-pair", () => {
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
 
     const html = await response.text()
-    expect(html).toContain('<main data-tone="denied">')
-    expect(html).toContain('<div class="eyebrow" data-tone="denied"><i></i>Denied</div>')
-    expect(html).toContain("<h1>Request denied</h1>")
-    expect(html).toContain(
-      '<p class="denied">The extension was not connected. You can close this tab.</p>',
-    )
+    expect(html).toContain("<h1>Denied</h1>")
+    expect(html).toContain("Nothing was connected.")
     expect(fixture.sent).toEqual([{ socket: fixture.socket, payload: { t: "pair-denied" } }])
     expect(fixture.issued).toEqual([])
     expect(fixture.approvals.has(fixture.id)).toBe(false)
   })
 
-  test("returns 410 with expired tone and deletes expired entry", async () => {
+  test("returns 410 and deletes an expired entry", async () => {
     const fixture = createFixture({ now: 1_000, expiresAt: 5_000 })
     fixture.advanceClock(4_001)
     const url = new URL(`http://127.0.0.1:47389/pair/${fixture.id}?token=${fixture.token}`)
@@ -183,18 +162,14 @@ describe("bridge-pair", () => {
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
 
     const html = await response.text()
-    expect(html).toContain('<main data-tone="expired">')
-    expect(html).toContain('<div class="eyebrow" data-tone="expired"><i></i>Expired</div>')
-    expect(html).toContain("<h1>Link expired</h1>")
-    expect(html).toContain(
-      '<p class="expired">This pairing link is no longer valid. Click Connect in the extension again.</p>',
-    )
+    expect(html).toContain("<h1>This link has expired</h1>")
+    expect(html).toContain("Click Connect in the Tabsmith extension")
     expect(fixture.approvals.has(fixture.id)).toBe(false)
     expect(fixture.issued).toEqual([])
     expect(fixture.sent).toEqual([])
   })
 
-  test("returns 410 with expired tone for unknown pairing links", async () => {
+  test("returns 410 for unknown pairing links", async () => {
     const fixture = createFixture()
     const url = new URL(`http://127.0.0.1:47389/pair/missing-id?token=${fixture.token}`)
 
@@ -207,9 +182,7 @@ describe("bridge-pair", () => {
     expect(response.status).toBe(410)
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8")
 
-    const html = await response.text()
-    expect(html).toContain('<main data-tone="expired">')
-    expect(html).toContain('<div class="eyebrow" data-tone="expired"><i></i>Expired</div>')
+    expect(await response.text()).toContain("<h1>This link has expired</h1>")
     expect(fixture.approvals.has(fixture.id)).toBe(true)
   })
 

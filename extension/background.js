@@ -62,7 +62,6 @@ import { readConsole, readNetwork, readNetworkBody } from "./telemetry.js"
 
 const RECONNECT_ALARM = "tabsmith-browser-reconnect"
 let inFlightCommands = 0
-let lastActivityAt = null
 let badgeSyncPending = false
 
 async function navigateTab(tab, params) {
@@ -246,9 +245,7 @@ async function buildPopupStatus() {
     diskVersion: current.diskVersion ?? null,
     version: manifest.version_name ?? manifest.version,
     agentTabs,
-    attachedCount: attached.size,
     activeCommands: inFlightCommands,
-    lastActivityAt,
   }
 }
 
@@ -375,14 +372,12 @@ const bridge = createBridgeClient(
     const isActivity = method !== "status"
     if (isActivity) {
       inFlightCommands += 1
-      lastActivityAt = Date.now()
     }
     try {
       return await dispatchBridgeMethod(method, params)
     } finally {
       if (isActivity) {
         inFlightCommands = Math.max(0, inFlightCommands - 1)
-        lastActivityAt = Date.now()
         void syncActionBadge()
       }
     }

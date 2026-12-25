@@ -5,12 +5,6 @@
     <title>Tabsmith Browser Bridge</title>
     <style>
       @font-face {
-        font-family: "Bricolage Grotesque";
-        font-weight: 500 700;
-        font-display: swap;
-        src: url(fonts/bricolage-grotesque.woff2) format("woff2");
-      }
-      @font-face {
         font-family: "Instrument Sans";
         font-weight: 400 600;
         font-display: swap;
@@ -23,579 +17,317 @@
         src: url(fonts/jetbrains-mono.woff2) format("woff2");
       }
       :root {
-        color-scheme: light dark;
-        --color-ground: #fafaf8;
-        --color-sheet: #ffffff;
-        --color-white: #ffffff;
-        --color-ink: #18181b;
-        --color-strong: #3f3f46;
-        --color-sec: #52525b;
-        --color-muted: #68686f;
-        --color-faint: #a1a1aa;
-        --color-edge: #e4e4e7;
-        --color-w-rest: rgba(24, 24, 27, 0.05);
-        --color-w-hover: rgba(42, 55, 135, 0.074);
-        --color-w-well: rgba(24, 24, 27, 0.04);
-        --color-cobalt: #3d5afe;
-        --color-accent-fg: #2843d6;
-        --color-for: #126e44;
-        --color-against: #c03838;
-        --color-caution: #8a5a16;
-        --wash: 8%;
-        --edge-mix: 26%;
-        --font-display: "Bricolage Grotesque", system-ui, sans-serif;
-        --font-text: "Instrument Sans", system-ui, -apple-system, sans-serif;
-        --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
-        --radius-sm: 6px;
-        --radius-md: 8px;
-        --radius-lg: 12px;
-        --motion: 150ms cubic-bezier(0.22, 1, 0.36, 1);
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --color-ground: #141416;
-          --color-sheet: #1c1c1f;
-          --color-white: #141416;
-          --color-ink: #ececee;
-          --color-strong: #d4d4d8;
-          --color-sec: #b4b4bb;
-          --color-muted: #9a9aa3;
-          --color-faint: #6e6e78;
-          --color-edge: #2c2c31;
-          --color-w-rest: rgba(255, 255, 255, 0.06);
-          --color-w-hover: rgba(160, 175, 255, 0.11);
-          --color-w-well: rgba(255, 255, 255, 0.045);
-          --color-cobalt: #4f68f5;
-          --color-accent-fg: #9eacff;
-          --color-for: #52c98e;
-          --color-against: #f07a7a;
-          --color-caution: #e3ad62;
-          --wash: 11%;
-          --edge-mix: 30%;
-        }
+        color-scheme: dark;
+        --ground: #0a0a0a;
+        --raised: #171717;
+        --line: #262626;
+        --ink: #f5f5f5;
+        --muted: #9b9b9b;
+        --caution: #e8b15c;
+        --danger: #ff7b72;
+        --text: "Instrument Sans", system-ui, sans-serif;
+        --mono: "JetBrains Mono", ui-monospace, monospace;
+        --motion: 120ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       * {
         box-sizing: border-box;
+        margin: 0;
+      }
+      html body [hidden] {
+        display: none;
       }
       body {
-        margin: 0;
-        padding: 14px 16px 12px;
-        width: 328px;
-        background: var(--color-ground);
-        color: var(--color-ink);
-        font: 400 13px/1.45 var(--font-text);
+        width: 320px;
+        padding: 14px 16px 10px;
+        background: var(--ground);
+        color: var(--ink);
+        font: 400 13px/1.45 var(--text);
         font-variant-numeric: tabular-nums;
         -webkit-font-smoothing: antialiased;
-        overflow-x: hidden;
       }
       header,
-      .stale-banner,
-      .tabs-head,
-      footer {
+      footer,
+      .line,
+      .row {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
       }
       header {
-        margin-bottom: 12px;
+        height: 24px;
+        margin-bottom: 14px;
       }
-      h1 {
-        margin: 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        letter-spacing: -0.02em;
-        font: 600 15px/1.45 var(--font-display);
-      }
-      #browser-name {
-        margin-right: auto;
-      }
-      h1 img {
+      header img {
         display: block;
-        border-radius: var(--radius-sm);
       }
-      [data-tone="connected"],
-      [data-tone="success"] {
-        --tone: var(--color-for);
+      h1,
+      .strong {
+        font: 600 13px/1.45 var(--text);
       }
-      [data-tone="caution"] {
-        --tone: var(--color-caution);
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
       }
-      [data-tone="error"] {
-        --tone: var(--color-against);
+      .muted {
+        color: var(--muted);
       }
-      [data-tone="pairing"] {
-        --tone: var(--color-cobalt);
-        --tone-fg: var(--color-accent-fg);
-      }
-      [data-tone]:not([data-tone="idle"]):not([data-tone="info"]) {
-        --tone-bg: color-mix(in srgb, var(--tone) var(--wash), transparent);
-        --tone-edge: color-mix(in srgb, var(--tone) var(--edge-mix), transparent);
-      }
-      .col {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        gap: 2px;
-      }
-      .inline-row {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        flex-shrink: 0;
-      }
-      .pill {
-        display: inline-flex;
-        align-items: center;
-        border-radius: 999px;
-        white-space: nowrap;
-        flex-shrink: 0;
+      .push {
+        margin-left: auto;
       }
       .truncate {
-        white-space: nowrap;
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
       }
-      .dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
+      [data-tone="caution"] {
+        color: var(--caution);
+      }
+      [data-tone="error"] {
+        color: var(--danger);
+      }
+      #status {
         flex-shrink: 0;
-        background: var(--tone, var(--color-faint));
       }
-      .badge {
-        gap: 6px;
-        padding: 3px 9px;
-        background: var(--tone-bg, var(--color-w-rest));
-        color: var(--tone-fg, var(--tone, var(--color-sec)));
-        font: 500 11.5px/1.45 var(--font-text);
-      }
-      .badge[data-pulsing="true"] .dot {
-        animation: pulse-dot 1.4s ease-in-out infinite;
-      }
-      @keyframes pulse-dot {
-        50% {
-          opacity: 0.35;
-          transform: scale(0.82);
-        }
-      }
-      .stack {
-        gap: 10px;
-      }
-      .notice {
-        padding: 7px 10px;
-        border-radius: var(--radius-md);
-        background: var(--tone-bg, var(--color-w-rest));
-        color: var(--tone-fg, var(--tone, var(--color-sec)));
-        font: 400 12px/1.4 var(--font-text);
+      #notice {
+        overflow-wrap: anywhere;
         white-space: pre-line;
       }
-      .card {
-        background: var(--tone-bg, var(--color-sheet));
-        border: 1px solid var(--tone-edge, var(--color-edge));
-        border-radius: var(--radius-lg);
-      }
-      .stale-banner {
+      #state:not([hidden]) {
+        display: grid;
         gap: 10px;
-        padding: 9px 10px 9px 12px;
       }
-      .stale-detail {
-        color: var(--color-sec);
-        font: 400 11px/1.35 var(--font-mono);
+      #state-detail {
+        overflow-wrap: anywhere;
       }
-      .stale-action {
-        height: 28px;
-        padding: 0 10px;
-        flex-shrink: 0;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--tone-edge);
-        background: var(--color-sheet);
-        color: var(--color-caution);
-        font: 600 12px/1 var(--font-text);
-      }
-      .stale-action:hover:not(:disabled) {
-        background: var(--color-caution);
-        border-color: var(--color-caution);
-        color: var(--color-white);
-      }
-      .state-card {
-        padding: 11px 12px;
-        gap: 4px;
-      }
-      .card-headline {
-        color: var(--tone-fg, var(--tone, var(--color-ink)));
-        font: 600 13px/1.35 var(--font-text);
-      }
-      .state-detail {
-        color: var(--color-sec);
-        font: 400 12px/1.45 var(--font-text);
-      }
-      .cmd-chip {
-        margin-top: 6px;
-        justify-content: space-between;
-        gap: 8px;
-        width: 100%;
-        height: 28px;
-        padding: 0 9px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--color-edge);
-        background: var(--color-sheet);
-        color: var(--color-ink);
-        font: 400 11.5px/1 var(--font-mono);
-        text-align: left;
-      }
-      button.cmd-chip:hover:not(:disabled) {
-        background: var(--color-sheet);
-        border-color: var(--color-cobalt);
-      }
-      .cmd-chip-action {
-        color: var(--color-muted);
-        font: 500 11px/1 var(--font-text);
-      }
-      .tabs-head {
-        padding: 9px 12px;
-      }
-      .tabs-label {
-        font: 600 12px/1.45 var(--font-text);
-        white-space: nowrap;
-      }
-      .count-pill {
-        justify-content: center;
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
-        background: var(--color-w-rest);
-        color: var(--color-sec);
-        font: 500 11px/1 var(--font-mono);
-      }
-      .activity-meta {
-        font-size: 11.5px;
-        color: var(--color-muted);
-        white-space: nowrap;
-      }
-      .tabs-empty {
-        padding: 0 12px 10px;
-        margin-top: -2px;
-        font-size: 12px;
-        color: var(--color-muted);
-      }
-      .tabs-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        border-top: 1px solid var(--color-edge);
-        max-height: 172px;
-        overflow-y: auto;
-      }
-      .tab-row {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 4px 6px 4px 10px;
-        border-bottom: 1px solid var(--color-edge);
-        transition: opacity var(--motion);
-      }
-      .tab-row[data-pending="true"] {
-        opacity: 0.58;
-      }
-      .tab-row:last-child {
-        border-bottom: 0;
-      }
-      .tab-focus {
-        flex: 1;
-        min-width: 0;
-        height: auto;
-        padding: 4px 6px 4px 2px;
-        border-radius: var(--radius-sm);
-        background: transparent;
-        color: var(--color-ink);
-        justify-content: flex-start;
-        gap: 8px;
-        text-align: left;
-      }
-      .tab-focus:hover:not(:disabled) {
-        background: var(--color-w-rest);
-      }
-      .tab-dot {
-        background: var(--color-edge);
-      }
-      .tab-dot[data-attached="true"] {
-        background: var(--color-for);
-      }
-      .tab-name {
-        font: 500 12px/1.3 var(--font-text);
-      }
-      .tab-sub {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        min-width: 0;
-      }
-      .tab-host {
-        color: var(--color-muted);
-        font: 400 10.5px/1.25 var(--font-mono);
-        min-width: 0;
-      }
-      .tab-session {
-        display: inline-block;
-        max-width: 96px;
-        padding: 1px 5px;
-        background: color-mix(in srgb, var(--color-cobalt) var(--wash), transparent);
-        color: var(--color-accent-fg);
-        font: 500 10px/1.35 var(--font-mono);
-      }
-      .tab-kept {
-        padding: 1px 5px;
-        background: var(--color-w-rest);
-        color: var(--color-muted);
-        font: 500 10px/1.35 var(--font-text);
-      }
-      .row {
-        display: flex;
-        gap: 8px;
-      }
-      summary {
-        list-style: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        color: var(--color-muted);
-        cursor: pointer;
-        font: 500 12px/1.45 var(--font-text);
-        padding: 2px 0;
-        user-select: none;
-        transition: color var(--motion);
-      }
-      summary::before {
-        content: "";
-        width: 5px;
-        height: 5px;
-        border-right: 1.5px solid currentColor;
-        border-bottom: 1.5px solid currentColor;
-        transform: rotate(-45deg);
-        transition: transform var(--motion);
-        margin-left: 2px;
-      }
-      details[open] summary::before {
-        transform: rotate(45deg);
-      }
-      summary:hover {
-        color: var(--color-ink);
-      }
-      .code-row {
-        gap: 6px;
-        margin-top: 8px;
-      }
-      input {
-        flex: 1;
-        min-width: 0;
-        height: 34px;
-        background: var(--color-w-rest);
-        color: var(--color-ink);
-        border: 1px solid transparent;
-        border-radius: var(--radius-md);
-        padding: 0 10px;
-        font: 500 13px/1 var(--font-mono);
-        letter-spacing: 0.16em;
-        outline: none;
-        transition: var(--motion);
-        transition-property: background-color, border-color;
-      }
-      input::placeholder {
-        color: var(--color-muted);
-        letter-spacing: 0;
-        font: 400 13px/1 var(--font-text);
-      }
-      input:focus {
-        background: var(--color-w-hover);
-        border-color: var(--color-cobalt);
+      :is(#notice, #state-detail)::first-letter {
+        text-transform: uppercase;
       }
       button {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         height: 34px;
-        padding: 0 12px;
-        border: 0;
-        border-radius: var(--radius-md);
-        font: 500 13px/1 var(--font-text);
+        padding: 0 14px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: var(--ink);
+        color: var(--ground);
+        font: 500 13px/1 var(--text);
         white-space: nowrap;
         cursor: pointer;
-        background: var(--color-ink);
-        color: var(--color-white);
         transition: var(--motion);
-        transition-property: background-color, color, transform, opacity;
+        transition-property: background-color, border-color, color;
       }
-      button:hover:not(:disabled) {
-        background: var(--color-strong);
+      button.secondary,
+      button.command {
+        border-color: var(--line);
+        background: transparent;
+        color: var(--ink);
       }
-      button:active:not(:disabled) {
-        transform: scale(0.98);
+      button.text {
+        height: 24px;
+        padding: 0 6px;
+        margin-right: -6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
       }
-      button:focus-visible {
-        outline: 2px solid var(--color-cobalt);
-        outline-offset: 1px;
+      button.text + button.text {
+        margin-left: 0;
       }
-      button.action-btn,
-      .tab-text {
+      button.danger {
+        color: var(--danger);
+      }
+      @media (hover: hover) {
+        button:hover:not(:disabled) {
+          background: #d4d4d4;
+        }
+        button.secondary:hover:not(:disabled),
+        button.command:hover:not(:disabled),
+        button.text:hover:not(:disabled),
+        button.tab-focus:hover:not(:disabled) {
+          background: var(--raised);
+        }
+        button.text:not(.danger):hover:not(:disabled) {
+          color: var(--ink);
+        }
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      button[aria-busy="true"] {
+        cursor: progress;
+        opacity: 1;
+      }
+      :is(button, input, summary):focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 2px;
+        border-radius: 8px;
+      }
+      .row > button {
         flex: 1;
       }
-      button.secondary {
-        background: var(--color-w-rest);
-        color: var(--color-ink);
+      button.command {
+        justify-content: space-between;
+        width: 100%;
+        padding: 0 10px;
+        font: 400 12px/1 var(--mono);
       }
-      button.secondary:hover:not(:disabled) {
-        background: var(--color-w-hover);
+      .command .muted {
+        font: 500 12px/1 var(--text);
       }
-      button.text-btn {
-        height: 24px;
-        padding: 0 7px;
-        border-radius: var(--radius-sm);
+      #tabs-list {
+        max-height: 208px;
+        margin: 6px -16px 0;
+        padding: 0;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        border-block: 1px solid var(--line);
+        list-style: none;
+      }
+      .tab-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 10px 3px 8px;
+      }
+      .tab-row + .tab-row {
+        border-top: 1px solid var(--line);
+      }
+      button.tab-focus {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        flex: 1;
+        gap: 3px;
+        min-width: 0;
+        height: auto;
+        padding: 6px 8px;
         background: transparent;
-        color: var(--color-muted);
-        font: 500 11.5px/1 var(--font-text);
+        color: var(--ink);
+        line-height: 1.3;
+        text-align: left;
       }
-      button.text-btn:hover:not(:disabled) {
-        background: var(--color-w-rest);
-        color: var(--color-ink);
-      }
-      button.text-btn.danger:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-against) var(--wash), transparent);
-        color: var(--color-against);
+      .tab-sub {
+        display: flex;
+        justify-content: space-between;
+        min-width: 0;
+        gap: 12px;
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 12px;
       }
       button.tab-close {
         width: 24px;
+        margin: 0;
         padding: 0;
-        flex-shrink: 0;
-        font-size: 14px;
+        font-size: 16px;
       }
-      button.confirm-danger {
-        height: 24px;
-        padding: 0 8px;
-        border-radius: var(--radius-sm);
-        background: color-mix(in srgb, var(--color-against) var(--wash), transparent);
-        color: var(--color-against);
-        font: 600 11.5px/1 var(--font-text);
+      summary {
+        width: fit-content;
+        padding: 3px 0;
+        color: var(--muted);
+        font-size: 12px;
+        cursor: pointer;
+        list-style: none;
+        transition: color var(--motion);
       }
-      button.confirm-danger:hover:not(:disabled) {
-        background: var(--color-against);
-        color: #ffffff;
+      summary:hover,
+      details[open] summary {
+        color: var(--ink);
       }
-      button:disabled:not([data-pending="true"]) {
-        cursor: not-allowed;
-        background: var(--color-w-well);
-        color: var(--color-faint);
+      #code-section .row {
+        margin-top: 8px;
       }
-      button[data-pending="true"] {
-        cursor: progress;
-        opacity: 0.85;
+      #code-section button {
+        flex: none;
       }
-      button.text-btn[data-pending="true"] {
-        background: var(--color-w-rest);
-        color: var(--color-sec);
-      }
-      .tab-row[data-pending="true"] button {
-        cursor: progress;
+      input {
+        flex: 1;
+        min-width: 0;
+        height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink);
+        font: 500 13px/1 var(--mono);
       }
       footer {
+        min-height: 24px;
         margin-top: 12px;
-        padding-top: 10px;
-        border-top: 1px solid var(--color-edge);
-      }
-      .footer-meta {
-        color: var(--color-muted);
-        font: 400 11px/1.45 var(--font-mono);
-      }
-      .unpair-group {
-        gap: 4px;
-      }
-      html body [hidden] {
-        display: none;
+        color: var(--muted);
+        font-size: 12px;
       }
       @media (prefers-reduced-motion: reduce) {
         :root {
           --motion: 0ms;
-        }
-        .badge[data-pulsing="true"] .dot {
-          animation: none;
         }
       }
     </style>
   </head>
   <body>
     <header>
-      <h1><img src="icons/icon-32.png" alt="" width="20" height="20" /> Tabsmith</h1>
-      <span id="browser-name" class="footer-meta truncate"></span>
-      <span id="badge" class="pill badge" data-tone="idle" data-pulsing="false">
-        <span class="dot" aria-hidden="true"></span>
-        <span id="badge-label">Loading</span>
-      </span>
+      <img src="icons/icon-48.png" alt="" width="24" height="24" />
+      <h1>Tabsmith</h1>
+      <span id="browser-name" class="muted truncate"></span>
+      <span id="status" class="push" role="status">Loading</span>
     </header>
 
-    <main class="col stack">
-      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <main>
+      <p id="notice" role="status" aria-live="polite" hidden></p>
 
-      <section id="stale-banner" class="card stale-banner" data-tone="caution" role="status" hidden>
-        <div class="col">
-          <div id="stale-headline" class="card-headline"></div>
-          <div id="stale-detail" class="stale-detail truncate"></div>
-        </div>
-        <button id="reload-extension" class="stale-action" type="button">Reload</button>
+      <section id="stale-banner" class="line" hidden>
+        <span id="stale-headline"></span>
+        <button id="reload-extension" class="text push" type="button">Reload</button>
       </section>
 
-      <section id="state-card" class="card col state-card" data-tone="idle" hidden>
-        <div id="state-headline" class="card-headline"></div>
-        <div id="state-detail" class="state-detail"></div>
-        <button id="hint-command" class="cmd-chip" type="button" hidden>
+      <section id="state" hidden>
+        <p id="state-headline" class="strong"></p>
+        <p id="state-detail" class="muted"></p>
+        <button id="hint-command" class="command" type="button" hidden>
           <span id="hint-command-text"></span>
-          <span class="cmd-chip-action">Copy</span>
+          <span class="muted">Copy</span>
         </button>
       </section>
 
-      <section id="tabs-card" class="card" hidden>
-        <div class="tabs-head">
-          <div class="inline-row">
-            <span class="tabs-label">Agent tabs</span>
-            <span id="tabs-count" class="pill count-pill">0</span>
-          </div>
-          <div class="inline-row">
-            <span id="activity-meta" class="activity-meta"></span>
-            <button id="close-all-tabs" class="text-btn" type="button" hidden>Close all</button>
-          </div>
+      <section id="tabs" hidden>
+        <div class="line">
+          <p id="tabs-count" class="strong"></p>
+          <button id="close-all-tabs" class="text push" type="button" hidden>Close all</button>
         </div>
-        <div id="tabs-empty" class="tabs-empty">No agent tabs open</div>
-        <ul id="tabs-list" class="tabs-list" hidden></ul>
+        <ul id="tabs-list" hidden></ul>
       </section>
 
       <div id="actions" class="row" hidden>
-        <button id="primary-action" class="action-btn" type="button" hidden></button>
-        <button id="secondary-action" class="action-btn secondary" type="button" hidden></button>
+        <button id="primary-action" type="button" hidden></button>
+        <button id="secondary-action" class="secondary" type="button" hidden></button>
       </div>
 
       <details id="code-section" hidden>
         <summary>Use a pairing code</summary>
-        <div class="row code-row">
+        <div class="row">
           <input
             id="code"
-            placeholder="6-digit code"
+            aria-label="Pairing code"
+            placeholder="000000"
             inputmode="numeric"
             maxlength="6"
             autocomplete="off"
           />
-          <button id="pair" type="button" disabled>Pair</button>
+          <button id="pair" class="secondary" type="button" disabled>Pair</button>
         </div>
       </details>
     </main>
 
     <footer>
-      <span id="footer-meta" class="footer-meta">127.0.0.1:47389</span>
-      <div id="unpair-area" class="inline-row unpair-group" hidden>
-        <button id="unpair" class="text-btn danger" type="button">Unpair</button>
-        <button id="unpair-cancel" class="text-btn" type="button" hidden>Cancel</button>
-        <button id="unpair-confirm" class="confirm-danger" type="button" hidden>
-          Confirm unpair
-        </button>
+      <span id="version"></span>
+      <div id="unpair-area" class="line push" hidden>
+        <button id="unpair" class="text" type="button">Unpair</button>
+        <button id="unpair-cancel" class="text" type="button" hidden>Cancel</button>
+        <button id="unpair-confirm" class="text danger" type="button" hidden>Confirm unpair</button>
       </div>
     </footer>
 

@@ -160,7 +160,7 @@ const pair = async ({ name, cdp, inPopup }) => {
   const page = await openApprovalPage({ cdp, waitFor })
   const suggested = (await page.read()).name
   const shown = await page.allow(name)
-  expect(shown.text.includes(`connected as ${name}.`), `approving ${name} failed`, shown)
+  expect(shown.heading === `Connected as ${name}`, `approving ${name} failed`, shown)
   return suggested
 }
 

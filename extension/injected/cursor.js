@@ -1,6 +1,7 @@
 ;(state) => {
   const NAME = "tabsmith-cursor"
-  const COBALT = "#3d5afe"
+  const INK = "#0a0a0a"
+  const RIM = "rgb(255 255 255/.55)"
   const EASE_OUT = "cubic-bezier(.22,1,.36,1)"
   const GLIDE_MS = 240
   const RIPPLE_MS = 500
@@ -23,16 +24,16 @@
   const drawArrow = () => {
     const SVG = "http://www.w3.org/2000/svg"
     const svg = document.createElementNS(SVG, "svg")
-    svg.setAttribute("width", "26")
-    svg.setAttribute("height", "26")
-    svg.setAttribute("viewBox", "0 0 26 26")
+    svg.setAttribute("width", "24")
+    svg.setAttribute("height", "24")
+    svg.setAttribute("viewBox", "0 0 24 24")
     svg.style.cssText =
-      "position:absolute;left:-2px;top:-2px;overflow:visible;filter:drop-shadow(0 1px 2px rgb(24 24 27/.5))"
+      "position:absolute;left:-2px;top:-2px;overflow:visible;filter:drop-shadow(0 1px 3px rgb(0 0 0/.35))"
     const arrow = document.createElementNS(SVG, "path")
-    arrow.setAttribute("d", "M2 2 2 20.1 6.9 15.5 10.2 22.1 13.1 20.7 9.9 14.3 16.6 14.1Z")
-    arrow.setAttribute("fill", COBALT)
+    arrow.setAttribute("d", "M2.4 2.4 21.2 9.4 13 13 9.4 21.2Z")
+    arrow.setAttribute("fill", INK)
     arrow.setAttribute("stroke", "#fff")
-    arrow.setAttribute("stroke-width", "1.5")
+    arrow.setAttribute("stroke-width", "1.75")
     arrow.setAttribute("stroke-linejoin", "round")
     svg.append(arrow)
     return svg
@@ -54,12 +55,12 @@
     stage.setAttribute("popover", "manual")
     const glow = box(
       "glow",
-      "position:absolute;inset:0;box-shadow:inset 0 0 0 2px rgb(61 90 254/.75),inset 0 0 26px rgb(61 90 254/.45)",
+      `position:absolute;inset:0;box-shadow:inset 0 0 0 2px ${INK},inset 0 0 0 3px ${RIM},inset 0 0 28px rgb(0 0 0/.22)`,
     )
     const pointer = box("pointer", "position:absolute;left:0;top:0;display:none")
     const tag = box(
       "tag",
-      `position:absolute;left:0;top:0;box-sizing:border-box;max-width:160px;padding:2px 7px;overflow:hidden;border-radius:6px;background:${COBALT};color:#fff;direction:ltr;font:500 11px/1.35 system-ui,sans-serif;text-overflow:ellipsis;white-space:nowrap`,
+      `position:absolute;left:0;top:0;box-sizing:border-box;max-width:160px;padding:3px 8px;overflow:hidden;border-radius:7px;background:${INK};box-shadow:0 0 0 1px ${RIM};color:#fff;direction:ltr;font:500 11px/1.35 system-ui,sans-serif;text-overflow:ellipsis;white-space:nowrap`,
     )
     pointer.append(drawArrow(), tag)
     stage.append(glow, pointer)
@@ -116,8 +117,8 @@
   }
 
   const showTag = ({ x, y }, label) => {
-    const left = x > innerWidth - TAG_ROOM ? "calc(-100% - 4px)" : "15px"
-    const top = y > innerHeight - 44 ? "-20px" : "19px"
+    const left = x > innerWidth - TAG_ROOM ? "calc(-100% - 4px)" : "16px"
+    const top = y > innerHeight - 44 ? "-24px" : "18px"
     ui.tag.textContent = label ?? ""
     ui.tag.style.display = label ? "block" : "none"
     ui.tag.style.transform = `translate(${left},${top})`
@@ -126,7 +127,7 @@
   const ripple = ({ x, y }) => {
     const ring = box(
       "ripple",
-      `position:absolute;left:${x - 20}px;top:${y - 20}px;box-sizing:border-box;width:40px;height:40px;border:3px solid ${COBALT};border-radius:50%;opacity:0`,
+      `position:absolute;left:${x - 20}px;top:${y - 20}px;box-sizing:border-box;width:40px;height:40px;border:2px solid ${INK};border-radius:50%;box-shadow:0 0 0 1px ${RIM},inset 0 0 0 1px ${RIM};opacity:0`,
     )
     ui.pointer.before(ring)
     const frames = still

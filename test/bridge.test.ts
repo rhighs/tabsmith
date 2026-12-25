@@ -688,7 +688,6 @@ type BridgeClientStatus = {
   connected: boolean
   paused: boolean
   daemonReachable: boolean | null
-  connectedAt: number | null
   diskVersion: string | null
   error: string | null
   bridgePort: number

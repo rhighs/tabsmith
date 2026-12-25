@@ -218,7 +218,7 @@ async function mountAnnotations(tabId, elements) {
       host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483646;pointer-events:none"
       for (const item of ${JSON.stringify(items)}) {
         const box = document.createElement("div")
-        box.style.cssText = "position:fixed;border:1.5px solid #ef6642;border-radius:3px;box-sizing:border-box"
+        box.style.cssText = "position:fixed;border:1.5px solid #0a0a0a;border-radius:3px;box-shadow:0 0 0 1px #fff,inset 0 0 0 1px #fff;box-sizing:border-box"
         box.style.left = item.x + "px"
         box.style.top = item.y + "px"
         box.style.width = item.w + "px"
@@ -227,13 +227,16 @@ async function mountAnnotations(tabId, elements) {
         const tag = document.createElement("div")
         tag.textContent = item.ref
         tag.style.cssText =
-          "position:fixed;background:#ef6642;color:#111;font:700 10px/1 monospace;padding:2px 4px;border-radius:3px;box-shadow:0 1px 2px rgba(0,0,0,.4)"
+          "position:fixed;background:#0a0a0a;color:#fff;font:700 10px/1 monospace;padding:2px 4px;border-radius:3px;box-shadow:0 0 0 1px #fff"
         tag.style.left = Math.max(0, item.x) + "px"
         tag.style.top = Math.max(0, item.y - 12) + "px"
         host.appendChild(tag)
       }
       document.documentElement.appendChild(host)
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      await new Promise((done) => {
+        requestAnimationFrame(() => requestAnimationFrame(done))
+        setTimeout(done, 100)
+      })
     })()`,
     true,
   )

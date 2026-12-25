@@ -429,23 +429,26 @@ try {
       {
         expression: `(() => {
           const byId = (id) => document.getElementById(id)
-          const tabs = [...document.querySelectorAll("#tabs-list .tab-row")].map((row) => ({
-            title: row.querySelector(".tab-name")?.textContent ?? "",
-            host: row.querySelector(".tab-host")?.textContent ?? "",
-            session: row.querySelector(".tab-session")?.textContent ?? "",
-          }))
+          const tabs = [...document.querySelectorAll("#tabs-list .tab-row")].map((row) => {
+            const [title, sub] = row.querySelector(".tab-focus").children
+            const [host, session] = sub.children
+            return {
+              title: title.textContent,
+              host: host.textContent,
+              session: session.textContent,
+            }
+          })
           return {
-            badge: byId("badge-label")?.textContent ?? "",
+            status: byId("status")?.textContent ?? "",
             name: byId("browser-name")?.textContent ?? "",
             notice: byId("notice")?.hidden ? "" : (byId("notice")?.textContent ?? ""),
-            tone: byId("badge")?.dataset?.tone ?? "",
             primaryHidden: byId("primary-action")?.hidden ?? true,
             primaryText: byId("primary-action")?.textContent ?? "",
             secondaryHidden: byId("secondary-action")?.hidden ?? true,
             secondaryText: byId("secondary-action")?.textContent ?? "",
             codeHidden: byId("code-section")?.hidden ?? true,
             unpairHidden: byId("unpair-area")?.hidden ?? true,
-            tabsHidden: byId("tabs-card")?.hidden ?? true,
+            tabsHidden: byId("tabs")?.hidden ?? true,
             tabsCount: byId("tabs-count")?.textContent ?? "",
             closeAllHidden: byId("close-all-tabs")?.hidden ?? true,
             tabs,
@@ -463,9 +466,9 @@ try {
       const dom = await readPopupDom()
       return (
         dom &&
-        dom.badge === "Not paired" &&
+        dom.status === "Not paired" &&
         !dom.primaryHidden &&
-        dom.primaryText === "Connect to Tabsmith" &&
+        dom.primaryText === "Connect" &&
         !dom.codeHidden &&
         dom.unpairHidden
       )
@@ -502,7 +505,7 @@ try {
       const dom = await readPopupDom()
       return (
         dom &&
-        (dom.badge === "Connected" || dom.badge === "Running") &&
+        (dom.status === "Connected" || dom.status === "Running") &&
         dom.name === "rm" &&
         dom.primaryHidden &&
         !dom.secondaryHidden &&
@@ -530,7 +533,7 @@ try {
       const dom = await readPopupDom()
       return (
         dom &&
-        Number(dom.tabsCount) >= 1 &&
+        dom.tabsCount === "1 agent tab" &&
         !dom.closeAllHidden &&
         dom.tabs.some((item) => item.host === "example.com")
       )
@@ -1293,14 +1296,14 @@ try {
       const dom = await readPopupDom()
       return (
         dom &&
-        dom.badge === "Paused" &&
+        dom.status === "Disconnected" &&
         !dom.primaryHidden &&
-        dom.primaryText === "Reconnect" &&
+        dom.primaryText === "Connect" &&
         dom.codeHidden &&
         !dom.unpairHidden
       )
     },
-    { label: "popup paused DOM state after Disconnect" },
+    { label: "popup after Disconnect" },
   )
   await cdp.send(
     "Runtime.evaluate",
@@ -1313,15 +1316,15 @@ try {
       return (
         bridge.connected &&
         dom &&
-        (dom.badge === "Connected" || dom.badge === "Running") &&
+        (dom.status === "Connected" || dom.status === "Running") &&
         dom.primaryHidden &&
         !dom.secondaryHidden &&
         dom.secondaryText === "Disconnect"
       )
     },
-    { label: "popup reconnected DOM state after Reconnect" },
+    { label: "popup after Connect" },
   )
-  log("popup Disconnect -> Paused -> Reconnect DOM transitions ok")
+  log("popup disconnect and connect ok")
 
   const popupOutcome = await cdp.send(
     "Runtime.evaluate",

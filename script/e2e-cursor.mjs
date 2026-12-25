@@ -2,7 +2,6 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { checkClickSpeed } from "./e2e-cursor-speed.mjs"
 
-const COBALT = [61, 90, 254]
 const SHOTS = process.env.E2E_SHOTS
 const ROUNDING = 4
 
@@ -224,19 +223,25 @@ export async function checkCursor({ cdp, popupSession, extensionId, request, wai
     const expectVisible = async (point, label) => {
       await settled(point, label)
       const png = await shoot(label.replaceAll(" ", "-"))
-      const [arrow, edge, middle] = await evaluate(
+      const [fill, rim, edge, line, middle] = await evaluate(
         popupSession,
         `(async () => {
           ${DECODE}
           const { data, width, height } = await decode(${JSON.stringify(png)})
           const at = (x, y) => [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 3)]
           const [halfWidth, halfHeight] = [width, height].map((n) => Math.round(n / 2))
-          return [at(${point.x + 3}, ${point.y + 9}), at(1, halfHeight), at(halfWidth, halfHeight)]
+          return [
+            at(${point.x + 6}, ${point.y + 6}),
+            at(${point.x + 1}, ${point.y + 7}),
+            at(1, halfHeight),
+            at(2, halfHeight),
+            at(halfWidth, halfHeight),
+          ]
         })()`,
       )
-      const cobalt = arrow.every((n, i) => Math.abs(n - COBALT[i]) < 12)
-      expect(cobalt, `${label} does not show the pointer`, arrow)
-      expect(edge[2] - edge[0] > 60, `${label} does not show the glow`, edge)
+      const isBlack = (px) => px.every((n) => n < 40)
+      expect(isBlack(fill) && !isBlack(rim), `${label} does not show the pointer`, { fill, rim })
+      expect(isBlack(edge) && !isBlack(line), `${label} does not show the frame`, { edge, line })
       return middle
     }
 

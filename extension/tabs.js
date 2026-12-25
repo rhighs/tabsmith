@@ -251,7 +251,7 @@ export function ensureGroup(windowId, tabId) {
     const groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } })
     await chrome.tabGroups.update(groupId, {
       title: GROUP_TITLE,
-      color: "yellow",
+      color: "grey",
       collapsed: false,
     })
     return groupId

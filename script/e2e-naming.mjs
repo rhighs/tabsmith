@@ -72,11 +72,7 @@ export const approveAs = async (ctx, { name, refused }) => {
     })
   }
   const done = await page.allow(name)
-  expect(
-    done.heading === "Connected" && done.text.includes(`connected as ${name}.`),
-    `approving as ${name} failed`,
-    done,
-  )
+  expect(done.heading === `Connected as ${name}`, `approving as ${name} failed`, done)
   return first.name
 }
 
@@ -113,22 +109,22 @@ export const checkNamingAndUnpair = async (ctx) => {
 
   await popup(`document.getElementById("secondary-action").click()`)
   await untilPopup(
-    "paused popup with its name",
-    (dom) => dom.badge === "Paused" && dom.name === "rm",
+    "disconnected popup with its name",
+    (dom) => dom.status === "Disconnected" && dom.name === "rm",
   )
   await cdp.send("ServiceWorker.enable", {}, popupSession)
   await cdp.send("ServiceWorker.stopAllWorkers", {}, popupSession)
   await popup("location.reload()")
   await untilPopup(
     "name after a service worker restart",
-    (dom) => dom.badge === "Paused" && dom.name === "rm",
+    (dom) => dom.status === "Disconnected" && dom.name === "rm",
   )
   expect((await stored()).installId === installId, "the install id changed", await stored())
 
   const other = await connectOther(bridge, origin, "other")
   await waitFor(async () => names(bridge).join() === "rm,other", { label: "second browser" })
   await unpair()
-  await untilPopup("unpaired popup", (dom) => dom.badge === "Not paired" && dom.name === "")
+  await untilPopup("unpaired popup", (dom) => dom.status === "Not paired" && dom.name === "")
   expect(
     names(bridge).join() === "other" && bridge.browsers[0].connected,
     "unpairing did not remove only this browser",
@@ -152,7 +148,7 @@ export const checkNamingAndUnpair = async (ctx) => {
   })
   await untilPopup(
     "popup after pairing again",
-    (dom) => dom.badge === "Connected" && dom.name === "rm",
+    (dom) => dom.status === "Connected" && dom.name === "rm",
   )
   expect(
     (await stored()).installId === installId,
@@ -162,7 +158,7 @@ export const checkNamingAndUnpair = async (ctx) => {
   other.close()
 
   await bridge.stop()
-  await untilPopup("popup without a daemon", (dom) => dom.badge === "Daemon offline")
+  await untilPopup("popup without a daemon", (dom) => dom.status === "Offline")
   const began = performance.now()
   await unpair()
   const left = await untilPopup("unpaired popup without a daemon", (dom) => dom.name === "")

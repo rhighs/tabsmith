@@ -225,8 +225,8 @@ const pairWorker = async (worker: Worker, name: string) => {
   return page
 }
 
-const badgeOf = async (worker: Worker) =>
-  derivePopupModel((await worker.status()) as PopupStatusInput).badgeLabel
+const statusOf = async (worker: Worker) =>
+  derivePopupModel((await worker.status()) as PopupStatusInput).statusLabel
 
 const loadIdentity = async (): Promise<Identity> => {
   const mod: unknown = await import(`${EXTENSION_DIR}identity.js`)
@@ -381,7 +381,7 @@ describe("approval page name", () => {
 
     const { status, html } = await submit(url, "allow", "  rm  ")
     expect(status).toBe(200)
-    expect(html).toContain("Tabsmith is connected as rm.")
+    expect(html).toContain("<h1>Connected as rm</h1>")
     expect((await fake.waitFor("pair-ok")).browser).toBe("rm")
     expect(names(bridge)).toEqual(["beta", "rm"])
     expect((await submit(url, "allow", "rm")).status).toBe(410)
@@ -394,15 +394,15 @@ describe("approval page name", () => {
     expect(await readPage(known.url)).toContain('name="name" value="beta"')
     const added = await requestPairing(bridge, { installId: "one", label: "chrome" })
     expect(await readPage(added.url)).toContain('name="name" value="chrome-2"')
-    expect((await submit(added.url, "allow")).html).toContain("connected as chrome-2.")
-    expect((await submit(known.url, "allow", "rm")).html).toContain("connected as rm.")
+    expect((await submit(added.url, "allow")).html).toContain("<h1>Connected as chrome-2</h1>")
+    expect((await submit(known.url, "allow", "rm")).html).toContain("<h1>Connected as rm</h1>")
     expect(names(bridge)).toEqual(["rm", "chrome", "chrome-2"])
   })
 
   test("Deny works with a bad name in the field", async () => {
     const bridge = await start()
     const { fake, url } = await requestPairing(bridge, { installId: "one" })
-    expect((await submit(url, "deny", "<img src=x>")).html).toContain("Request denied")
+    expect((await submit(url, "deny", "<img src=x>")).html).toContain("<h1>Denied</h1>")
     await fake.waitFor("pair-denied")
     expect(names(bridge)).toEqual([])
     expect((await submit(url, "allow", "rm")).status).toBe(410)
@@ -431,7 +431,7 @@ describe("unpairing from the popup", () => {
       expect(worker.store.token).toBeUndefined()
       expect(worker.store.browserName).toBeUndefined()
       expect(await worker.status()).toMatchObject({ phase: "unpaired", browserName: null })
-      expect(await badgeOf(worker)).toBe("Not paired")
+      expect(await statusOf(worker)).toBe("Not paired")
     })
   }
 
@@ -446,7 +446,7 @@ describe("unpairing from the popup", () => {
     expect(performance.now() - began).toBeLessThan(2_500)
     expect(worker.store.token).toBeUndefined()
     expect(worker.store.browserName).toBeUndefined()
-    expect(await badgeOf(worker)).toBe("Daemon offline")
+    expect(await statusOf(worker)).toBe("Not paired")
   })
 
   test("gives up after about two seconds when the daemon does not answer", async () => {
@@ -481,5 +481,5 @@ test("a profile that has not paired shows Not paired after the idle close while 
     "the idle close",
   )
   expect(await worker.status()).toMatchObject({ paired: false, paused: false, error: null })
-  expect(await badgeOf(worker)).toBe("Not paired")
+  expect(await statusOf(worker)).toBe("Not paired")
 })

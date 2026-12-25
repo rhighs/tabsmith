@@ -1,25 +1,3 @@
-export function formatRelativeTime(timestamp, now = Date.now()) {
-  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
-    return null
-  }
-  const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000))
-  if (diffSec < 10) {
-    return "Active just now"
-  }
-  if (diffSec < 60) {
-    return `Active ${diffSec}s ago`
-  }
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) {
-    return `Active ${diffMin}m ago`
-  }
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) {
-    return `Active ${diffHr}h ago`
-  }
-  return `Active ${Math.floor(diffHr / 24)}d ago`
-}
-
 export function formatHost(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl.length === 0) {
     return ""
@@ -57,38 +35,18 @@ function normalizeAgentTabs(rawTabs) {
   })
 }
 
-export function getPendingActionLabel(actionId, currentLabel = "") {
-  const normalized = typeof currentLabel === "string" ? currentLabel.trim().toLowerCase() : ""
-  switch (actionId) {
-    case "connect":
-      return "Opening…"
-    case "reconnect":
-      if (normalized === "take over") {
-        return "Taking over…"
-      }
-      if (normalized.startsWith("retry")) {
-        return "Retrying…"
-      }
-      return "Reconnecting…"
-    case "disconnect":
-      if (normalized === "pause") {
-        return "Pausing…"
-      }
-      return "Disconnecting…"
-    case "refresh":
-      return "Retrying…"
-    case "reload-extension":
-      return "Reloading…"
-    case "pair":
-      return "Pairing…"
-    case "close-all-tabs":
-      return "Closing…"
-    case "forget":
-      return "Unpairing…"
-    default:
-      return "Working…"
-  }
+const PENDING_LABELS = {
+  connect: "Opening",
+  reconnect: "Connecting",
+  disconnect: "Disconnecting",
+  refresh: "Retrying",
+  "reload-extension": "Reloading",
+  pair: "Pairing",
+  "close-all-tabs": "Closing",
+  forget: "Unpairing",
 }
+
+export const getPendingActionLabel = (actionId) => PENDING_LABELS[actionId] ?? "Working"
 
 export function deriveStateKind(status) {
   if (!status || typeof status !== "object") {
@@ -118,299 +76,132 @@ export function deriveStateKind(status) {
   return "unpaired"
 }
 
+const NEUTRAL = "#0a0a0a"
+const CAUTION = "#b45309"
+const DANGER = "#c03838"
+
+const actionBadge = (text, background, state) => ({
+  text,
+  background,
+  color: "#ffffff",
+  title: `Tabsmith: ${state}`,
+})
+
 export function deriveActionBadge(status, agentTabCount = 0) {
-  const kind = deriveStateKind(status)
   const daemonOffline = status?.daemonReachable === false || Boolean(status?.error)
-  switch (kind) {
+  switch (deriveStateKind(status)) {
     case "connected":
       if (agentTabCount > 0) {
-        return {
-          text: String(agentTabCount > 99 ? "99+" : agentTabCount),
-          background: "#126e44",
-          color: "#ffffff",
-          title: `Tabsmith · Connected (${agentTabCount} agent tab${agentTabCount === 1 ? "" : "s"})`,
-        }
+        const tabs = `${agentTabCount} agent tab${agentTabCount === 1 ? "" : "s"}`
+        return actionBadge(agentTabCount > 99 ? "99+" : String(agentTabCount), NEUTRAL, tabs)
       }
+      return actionBadge("", NEUTRAL, "connected")
+    case "paused":
+      return actionBadge("off", NEUTRAL, "disconnected")
+    case "reconnecting":
+      return daemonOffline
+        ? actionBadge("!", CAUTION, "daemon offline")
+        : actionBadge("...", NEUTRAL, "connecting")
+    case "replaced":
+      return actionBadge("!", CAUTION, "replaced by a newer connection")
+    case "pairing":
+      return actionBadge("...", NEUTRAL, "waiting for approval")
+    case "auth-error":
+      return actionBadge("!", DANGER, "pairing rejected")
+    default:
+      return actionBadge("", NEUTRAL, "not paired")
+  }
+}
+
+const START_DAEMON = "tabsmith service start"
+const DAEMON_DOWN = "The daemon isn't running"
+
+const action = (id, label, variant = "primary") => ({ id, label, variant })
+
+function describeState(kind, status, daemonOffline, error) {
+  switch (kind) {
+    case "offline":
       return {
-        text: "",
-        background: "#126e44",
-        color: "#ffffff",
-        title: "Tabsmith · Connected",
+        statusLabel: "Unavailable",
+        tone: "error",
+        headline: "The extension isn't responding",
+        primaryAction: action("refresh", "Retry"),
+      }
+    case "connected":
+      return {
+        statusLabel: status.activeCommands > 0 ? "Running" : "Connected",
+        secondaryAction: action("disconnect", "Disconnect", "secondary"),
       }
     case "paused":
-      return {
-        text: "–",
-        background: "#52525b",
-        color: "#ffffff",
-        title: "Tabsmith · Paused",
-      }
-    case "reconnecting":
-      return {
-        text: daemonOffline ? "!" : "…",
-        background: "#b45309",
-        color: "#ffffff",
-        title: daemonOffline ? "Tabsmith · Daemon offline" : "Tabsmith · Connecting",
-      }
+      return { statusLabel: "Disconnected", primaryAction: action("reconnect", "Connect") }
     case "replaced":
       return {
-        text: "!",
-        background: "#b45309",
-        color: "#ffffff",
-        title: "Tabsmith · This browser connected twice",
+        statusLabel: "Disconnected",
+        tone: "caution",
+        headline: "A newer connection replaced this one",
+        primaryAction: action("reconnect", "Take over"),
       }
+    case "reconnecting": {
+      const down = daemonOffline || error !== null
+      return {
+        statusLabel: down ? "Offline" : "Connecting",
+        ...(down ? { tone: "caution", headline: DAEMON_DOWN, hintCommand: START_DAEMON } : {}),
+        primaryAction: action("reconnect", "Retry"),
+        secondaryAction: action("disconnect", "Disconnect", "secondary"),
+      }
+    }
     case "pairing":
       return {
-        text: "…",
-        background: "#3d5afe",
-        color: "#ffffff",
-        title: "Tabsmith · Waiting for pairing approval",
+        statusLabel: "Pairing",
+        headline: "Approve in the tab that opened",
+        primaryAction: action("connect", "Open it again", "secondary"),
       }
     case "auth-error":
       return {
-        text: "!",
-        background: "#c03838",
-        color: "#ffffff",
-        title: "Tabsmith · Authentication error",
+        statusLabel: "Not paired",
+        tone: "error",
+        headline: "Pairing rejected",
+        detail: error,
+        primaryAction: action("connect", "Connect"),
       }
     default:
       return {
-        text: "",
-        background: "#52525b",
-        color: "#ffffff",
-        title: "Tabsmith · Not paired",
+        statusLabel: "Not paired",
+        ...(daemonOffline
+          ? { tone: "caution", headline: DAEMON_DOWN, hintCommand: START_DAEMON }
+          : {}),
+        primaryAction: action("connect", "Connect"),
       }
   }
 }
 
-export function derivePopupModel(status, now = Date.now()) {
+export function derivePopupModel(status) {
   const kind = deriveStateKind(status)
-  const port = typeof status?.bridgePort === "number" ? status.bridgePort : 47389
   const version = normalizeText(status?.version)
   const diskVersion = normalizeText(status?.diskVersion)
-  const browserName = normalizeText(status?.browserName)
   const agentTabs = normalizeAgentTabs(status?.agentTabs)
-  const attachedCount = typeof status?.attachedCount === "number" ? status.attachedCount : 0
-  const activeCommands = typeof status?.activeCommands === "number" ? status.activeCommands : 0
-  const daemonOffline = status?.daemonReachable === false
-  const errorText =
-    typeof status?.error === "string" && status.error.length > 0 ? status.error : null
-  const staleBuild =
+  const isStale =
     kind === "connected" && version !== null && diskVersion !== null && version !== diskVersion
-      ? {
-          loadedVersion: version,
-          diskVersion,
-          headline: "Extension build changed",
-          detail: `Loaded v${version} · disk v${diskVersion}`,
-          action: { id: "reload-extension", label: "Reload", variant: "secondary" },
-        }
-      : null
-
-  if (kind === "offline") {
-    return {
-      kind,
-      browserName,
-      tone: "error",
-      pulsing: false,
-      badgeLabel: "Unavailable",
-      headline: "Extension worker unavailable",
-      detail: "Reopen this popup or retry waking the background worker.",
-      hintCommand: null,
-      primaryAction: { id: "refresh", label: "Retry", variant: "primary" },
-      secondaryAction: null,
-      showPairingCode: false,
-      showAgentTabs: false,
-      showUnpair: false,
-      agentTabs: [],
-      attachedCount: 0,
-      activityLabel: null,
-      port,
-      version: null,
-      diskVersion: null,
-      staleBuild: null,
-    }
-  }
-
-  if (kind === "connected") {
-    const activityLabel =
-      activeCommands > 0
-        ? "Running…"
-        : attachedCount > 0
-          ? `${attachedCount} attached`
-          : (formatRelativeTime(status.lastActivityAt, now) ?? "Ready")
-    return {
-      kind,
-      browserName,
-      tone: "connected",
-      pulsing: activeCommands > 0,
-      badgeLabel: activeCommands > 0 ? "Running" : "Connected",
-      headline: null,
-      detail: null,
-      hintCommand: null,
-      primaryAction: null,
-      secondaryAction: { id: "disconnect", label: "Disconnect", variant: "secondary" },
-      showPairingCode: false,
-      showAgentTabs: true,
-      showUnpair: true,
-      agentTabs,
-      attachedCount,
-      activityLabel,
-      port,
-      version,
-      diskVersion,
-      staleBuild,
-    }
-  }
-
-  if (kind === "paused") {
-    return {
-      kind,
-      browserName,
-      tone: "idle",
-      pulsing: false,
-      badgeLabel: "Paused",
-      headline: "Bridge paused",
-      detail: "Local agents cannot reach this browser profile until you reconnect.",
-      hintCommand: null,
-      primaryAction: { id: "reconnect", label: "Reconnect", variant: "primary" },
-      secondaryAction: null,
-      showPairingCode: false,
-      showAgentTabs: agentTabs.length > 0,
-      showUnpair: true,
-      agentTabs,
-      attachedCount,
-      activityLabel: null,
-      port,
-      version,
-      diskVersion,
-      staleBuild: null,
-    }
-  }
-
-  if (kind === "replaced") {
-    return {
-      kind,
-      browserName,
-      tone: "caution",
-      pulsing: false,
-      badgeLabel: "Replaced",
-      headline: "This browser connected twice",
-      detail: "The daemon kept the newer connection and closed this one.",
-      hintCommand: null,
-      primaryAction: { id: "reconnect", label: "Take over", variant: "primary" },
-      secondaryAction: null,
-      showPairingCode: false,
-      showAgentTabs: agentTabs.length > 0,
-      showUnpair: true,
-      agentTabs,
-      attachedCount,
-      activityLabel: null,
-      port,
-      version,
-      diskVersion,
-      staleBuild: null,
-    }
-  }
-
-  if (kind === "reconnecting") {
-    const unreachable = daemonOffline || Boolean(errorText)
-    return {
-      kind,
-      browserName,
-      tone: "caution",
-      pulsing: !unreachable,
-      badgeLabel: unreachable ? "Daemon offline" : "Connecting",
-      headline: unreachable ? "Local daemon unreachable" : "Connecting to daemon…",
-      detail: unreachable
-        ? `No response on 127.0.0.1:${port}.`
-        : `Reconnecting to 127.0.0.1:${port}.`,
-      hintCommand: unreachable ? "tabsmith service start" : null,
-      primaryAction: { id: "reconnect", label: "Retry now", variant: "primary" },
-      secondaryAction: { id: "disconnect", label: "Pause", variant: "secondary" },
-      showPairingCode: false,
-      showAgentTabs: agentTabs.length > 0,
-      showUnpair: true,
-      agentTabs,
-      attachedCount,
-      activityLabel: null,
-      port,
-      version,
-      diskVersion,
-      staleBuild: null,
-    }
-  }
-
-  if (kind === "pairing") {
-    return {
-      kind,
-      browserName,
-      tone: "pairing",
-      pulsing: true,
-      badgeLabel: "Pairing",
-      headline: "Waiting for approval",
-      detail: "Approve this browser profile in the Tabsmith tab that opened.",
-      hintCommand: null,
-      primaryAction: { id: "connect", label: "Open approval tab", variant: "secondary" },
-      secondaryAction: null,
-      showPairingCode: true,
-      showAgentTabs: agentTabs.length > 0,
-      showUnpair: false,
-      agentTabs,
-      attachedCount,
-      activityLabel: null,
-      port,
-      version,
-      diskVersion,
-      staleBuild: null,
-    }
-  }
-
-  if (kind === "auth-error") {
-    return {
-      kind,
-      browserName,
-      tone: "error",
-      pulsing: false,
-      badgeLabel: "Auth error",
-      headline: "Pairing rejected",
-      detail: errorText ?? "This profile's pairing credential is no longer valid.",
-      hintCommand: null,
-      primaryAction: { id: "connect", label: "Connect to Tabsmith", variant: "primary" },
-      secondaryAction: null,
-      showPairingCode: true,
-      showAgentTabs: agentTabs.length > 0,
-      showUnpair: false,
-      agentTabs,
-      attachedCount,
-      activityLabel: null,
-      port,
-      version,
-      diskVersion,
-      staleBuild: null,
-    }
-  }
-
   return {
-    kind: "unpaired",
-    browserName,
-    tone: daemonOffline ? "caution" : "idle",
-    pulsing: false,
-    badgeLabel: daemonOffline ? "Daemon offline" : "Not paired",
-    headline: daemonOffline ? "Local daemon unreachable" : "Not connected to Tabsmith",
-    detail: daemonOffline
-      ? `Start the local daemon on 127.0.0.1:${port}, then connect.`
-      : "Approve this browser profile to let local CLI agents drive tabs.",
-    hintCommand: daemonOffline ? "tabsmith service start" : null,
-    primaryAction: { id: "connect", label: "Connect to Tabsmith", variant: "primary" },
+    kind,
+    browserName: normalizeText(status?.browserName),
+    tone: "idle",
+    headline: null,
+    detail: null,
+    hintCommand: null,
+    primaryAction: null,
     secondaryAction: null,
-    showPairingCode: true,
-    showAgentTabs: agentTabs.length > 0,
-    showUnpair: false,
+    ...describeState(kind, status, status?.daemonReachable === false, normalizeText(status?.error)),
+    showPairingCode: ["pairing", "auth-error", "unpaired"].includes(kind),
+    showAgentTabs: kind === "connected" || agentTabs.length > 0,
+    showUnpair: ["connected", "paused", "replaced", "reconnecting"].includes(kind),
     agentTabs,
-    attachedCount,
-    activityLabel: null,
-    port,
     version,
-    diskVersion,
-    staleBuild: null,
+    staleBuild: isStale
+      ? {
+          headline: `Version ${diskVersion} is ready`,
+          action: action("reload-extension", "Reload"),
+        }
+      : null,
   }
 }

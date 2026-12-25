@@ -27,15 +27,12 @@ export type PopupStatusInput = {
   readonly paused?: boolean
   readonly browserName?: string | null
   readonly daemonReachable?: boolean | null
-  readonly connectedAt?: number | null
   readonly error?: string | null
   readonly bridgePort?: number
   readonly version?: string | null
   readonly diskVersion?: string | null
   readonly agentTabs?: readonly PopupAgentTab[]
-  readonly attachedCount?: number
   readonly activeCommands?: number
-  readonly lastActivityAt?: number | null
 } | null
 
 export type PopupStateKind =
@@ -48,7 +45,7 @@ export type PopupStateKind =
   | "auth-error"
   | "unpaired"
 
-export type PopupTone = "connected" | "pairing" | "caution" | "error" | "idle"
+export type PopupTone = "caution" | "error" | "idle"
 
 export type PopupAction = {
   readonly id: string
@@ -57,10 +54,7 @@ export type PopupAction = {
 }
 
 export type PopupStaleBuild = {
-  readonly loadedVersion: string
-  readonly diskVersion: string
   readonly headline: string
-  readonly detail: string
   readonly action: PopupAction
 }
 
@@ -68,8 +62,7 @@ export type PopupModel = {
   readonly kind: PopupStateKind
   readonly browserName: string | null
   readonly tone: PopupTone
-  readonly pulsing: boolean
-  readonly badgeLabel: string
+  readonly statusLabel: string
   readonly headline: string | null
   readonly detail: string | null
   readonly hintCommand: string | null
@@ -79,11 +72,7 @@ export type PopupModel = {
   readonly showAgentTabs: boolean
   readonly showUnpair: boolean
   readonly agentTabs: readonly PopupNormalizedAgentTab[]
-  readonly attachedCount: number
-  readonly activityLabel: string | null
-  readonly port: number
   readonly version: string | null
-  readonly diskVersion: string | null
   readonly staleBuild: PopupStaleBuild | null
 }
 
@@ -94,15 +83,11 @@ export type ActionBadgeModel = {
   readonly title: string
 }
 
-export declare function formatRelativeTime(
-  timestamp: number | null | undefined,
-  now?: number,
-): string | null
 export declare function formatHost(rawUrl: string | null | undefined): string
-export declare function getPendingActionLabel(actionId: string, currentLabel?: string): string
+export declare function getPendingActionLabel(actionId: string): string
 export declare function deriveStateKind(status: PopupStatusInput): PopupStateKind
 export declare function deriveActionBadge(
   status: PopupStatusInput,
   agentTabCount?: number,
 ): ActionBadgeModel
-export declare function derivePopupModel(status: PopupStatusInput, now?: number): PopupModel
+export declare function derivePopupModel(status: PopupStatusInput): PopupModel
