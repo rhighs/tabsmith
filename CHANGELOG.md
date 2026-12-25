@@ -2,11 +2,59 @@
 
 All notable changes to Tabsmith. Generated from conventional commits with `git cliff -o CHANGELOG.md`.
 
+## [0.5.0] - 2026-12-25
+
+### Features
+
+- **ui:** Align popup, pair page, and cursor overlay with superaligned design system
+- Drop MCP for CLI-only daemon and harden extension, bridge, and agent ergonomics
+- **ui:** Overhaul state representation across popup, badge, pair page, and cli
+- **bridge:** Keep several paired browsers connected
+- **cli:** Pick a browser with --browser
+- **extension:** Name each browser when pairing and unpair only that one
+- **extension:** Show the agent's pointer and glow in the tab it works in
+- **cli:** Update tabsmith from the command line
+
+### Fixes
+
+- **extension:** Cap background-tab settle wait from service worker
+- **bridge:** Rotate token on re-pair and stop replaced profile reconnect loops
+- **extension:** Persist paused state across mv3 service worker restarts
+- **extension:** Keep a session out of another session's tabs
+- **extension:** Give a new tab to the session whose page opened it
+- **cli:** Say when an older build of the same version is loaded
+- **build:** Ignore .env and bunfig.toml in the folder tabsmith runs from
+- **cli:** Notice an extension reload that reconnects quickly
+
+### Documentation
+
+- **brand:** Simplify logo and use centered logo instead of README banner
+
+### Tests
+
+- **e2e:** Choose the browser binary, flags and port from the environment
+- **e2e:** Bring the popup back to the front after the pointer checks
+- **e2e:** Prove two agents in two browsers stay apart
+
+### Build and CI
+
+- Remove GitHub Actions workflows
+- **release:** Publish from Linux as well as macOS
+
+### Chores
+
+- **repo:** Update repository URLs to rhighs/tabsmith
+- **ui:** Remove verbose helper copy from popup and pair page
+- **release:** Prepare 0.5.0
 ## [0.4.2] - 2026-12-10
 
 ### Fixes
 
 - **extension:** Serialize idle debugger detach with ensureAttached
+
+### Documentation
+
+- **release:** Update changelog for 0.4.2
 
 ### Chores
 
