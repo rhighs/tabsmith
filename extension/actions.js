@@ -35,11 +35,13 @@ async function followReaction(tabId, act, options) {
   try {
     return await act()
   } finally {
-    const { openedTabs } = await reaction.finish(options)
+    const { openedTabs, timedOut } = await reaction.finish(options)
     if (openedTabs > 0) {
       await waitForOpenedTabs(tabId, openedTabs)
     }
-    await waitForLoad(tabId)
+    if (!timedOut) {
+      await waitForLoad(tabId)
+    }
   }
 }
 

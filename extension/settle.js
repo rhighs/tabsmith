@@ -183,16 +183,18 @@ export function watchReaction(tabId) {
     if (loading) {
       await arrived
     }
+    return true
   }
 
   return {
     async finish({ typed = false } = {}) {
       try {
-        await raceWithPendingDialog(tabId, within(follow(typed), DEFAULT_LOAD_TIMEOUT_MS))
+        const followed = within(follow(typed), DEFAULT_LOAD_TIMEOUT_MS)
+        const { value } = await raceWithPendingDialog(tabId, followed)
+        return { openedTabs, timedOut: value === false }
       } finally {
         chrome.debugger.onEvent.removeListener(onEvent)
       }
-      return { openedTabs }
     },
   }
 }

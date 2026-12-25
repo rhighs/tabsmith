@@ -14,6 +14,7 @@ import {
   waitFor,
 } from "./e2e-lib.mjs"
 import { approveAs, checkNamingAndUnpair } from "./e2e-naming.mjs"
+import { checkReactions } from "./e2e-reactions.mjs"
 
 const PORT = Number(process.env.E2E_PORT ?? 47389)
 
@@ -1192,11 +1193,13 @@ try {
     "console and network telemetry (errors, uncaught exception, failedOnly filter, response body, clear) ok",
   )
 
+  const request = (method, params) => bridge.request(method, params)
+  await checkReactions({ request, log })
   await checkCursor({
     cdp,
     popupSession: sessionId,
     extensionId: EXTENSION_ID,
-    request: (method, params) => bridge.request(method, params),
+    request,
     waitFor,
     log,
   })
