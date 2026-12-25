@@ -165,6 +165,12 @@ const createBrowser = () => {
     if (method === "Page.captureScreenshot") {
       return { data: "cGl4ZWxz" }
     }
+    if (method === "Page.getFrameTree") {
+      return { frameTree: { frame: { id: "top" } } }
+    }
+    if (method === "Page.createIsolatedWorld") {
+      return { executionContextId: 1 }
+    }
     if (method === "Runtime.evaluate") {
       return { result: { value: { text: "page text", elements: [], x: 5, y: 5, ok: true } } }
     }

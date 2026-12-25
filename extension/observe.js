@@ -1,6 +1,7 @@
-import { cdp, ensureAttached, evaluate, injectedScript } from "./cdp.js"
+import { cdp, ensureAttached, evaluate, injectedScript, markAction } from "./cdp.js"
 import { withoutCursor } from "./cursor.js"
 import { FRAME_OFFSET } from "./dom.js"
+import { keepPainting } from "./painting.js"
 import { settlePage, waitForLoad } from "./settle.js"
 
 const lastSnapshotByTab = new Map()
@@ -246,6 +247,7 @@ async function clearAnnotations(tabId) {
 }
 
 export async function captureScreenshot(tabId, options = {}) {
+  keepPainting(tabId)
   const viewport = await evaluate(
     tabId,
     `({ width: window.innerWidth, height: window.innerHeight, devicePixelRatio: window.devicePixelRatio || 1 })`,
@@ -347,6 +349,7 @@ export async function evalAction(tabId, params = {}) {
       return { type: typeof __res, text: String(__res) }
     }
   })()`
+  markAction(tabId)
   const evaluated = await evaluate(tabId, wrapped, true)
   const raw =
     typeof evaluated?.json === "string"

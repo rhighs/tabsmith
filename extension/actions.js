@@ -1,4 +1,4 @@
-import { cdp, delay, ensureAttached, evaluate, withClipboardLock } from "./cdp.js"
+import { cdp, delay, ensureAttached, evaluate, markAction, withClipboardLock } from "./cdp.js"
 import { trySelectOption } from "./controls.js"
 import { pointAt } from "./cursor.js"
 import {
@@ -10,7 +10,6 @@ import {
 } from "./dialogs.js"
 import {
   checkHitAtPoint,
-  dispatchDrag,
   extractTarget,
   focusTarget,
   nudgeAroundStickyOverlay,
@@ -20,13 +19,29 @@ import {
   selectElementContents,
 } from "./dom.js"
 import { dispatchKeyChord, dispatchTextKeystrokes, parseModifierMask } from "./keys.js"
+import { clickMouse, dragMouse, moveMouse } from "./mouse.js"
 import { observeTab } from "./observe.js"
-import { waitForCondition, waitForLoad } from "./settle.js"
-import { drainOpenedTabs } from "./tabs.js"
+import { waitForCondition, waitForLoad, watchReaction } from "./settle.js"
+import { drainOpenedTabs, waitForOpenedTabs } from "./tabs.js"
 
 export { extractTarget, resolvePoint } from "./dom.js"
 
 const VALID_BUTTONS = new Set(["left", "right", "middle"])
+
+const urlOf = async (tab) => (await chrome.tabs.get(tab.id).catch(() => tab))?.url ?? ""
+
+async function followReaction(tabId, act, options) {
+  const reaction = watchReaction(tabId)
+  try {
+    return await act()
+  } finally {
+    const { openedTabs } = await reaction.finish(options)
+    if (openedTabs > 0) {
+      await waitForOpenedTabs(tabId, openedTabs)
+    }
+    await waitForLoad(tabId)
+  }
+}
 
 async function runWithScopedClipboard(tabId, useClipboard, action) {
   if (!useClipboard) {
@@ -65,9 +80,8 @@ export async function pointerAction(tab, params) {
     await ensureAttached(tabId)
     assertNoPendingDialog(tabId)
     const sessionId = params?.sessionId
-    let point = await resolvePoint(tabId, params)
+    let [point, urlBefore] = await Promise.all([resolvePoint(tabId, params), urlOf(tab)])
     pointAt(tabId, [point], { sessionId })
-    const urlBefore = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? ""
     drainOpenedTabs(tabId)
 
     const button = VALID_BUTTONS.has(params?.button) ? params.button : "left"
@@ -106,71 +120,26 @@ export async function pointerAction(tab, params) {
     let dialogInterrupted = false
     let value
 
-    await runWithScopedClipboard(tabId, params?.clipboard === true, async () => {
-      await cdp(tabId, "Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: point.x,
-        y: point.y,
-        modifiers,
-      })
-
+    const act = async () => {
       if (dragTo && typeof dragTo === "object") {
         const dest = await resolvePoint(tabId, dragTo)
         pointAt(tabId, [point, dest], { sessionId })
-        await dispatchDrag(tabId, point, dest, modifiers)
+        await dragMouse(tabId, point, dest, modifiers)
         dragged = true
         return
       }
 
-      if (shouldClick) {
+      if (!shouldClick) {
+        await moveMouse(tabId, point, modifiers)
+      } else {
         hitInfo = await checkHitAtPoint(tabId, point.x, point.y, point.target)
         if (hitInfo && hitInfo.hitTarget === false && hitInfo.hitFixed && point.target) {
           point = await nudgeAroundStickyOverlay(tabId, point, hitInfo)
           hitInfo = await checkHitAtPoint(tabId, point.x, point.y, point.target)
-          await cdp(tabId, "Input.dispatchMouseEvent", {
-            type: "mouseMoved",
-            x: point.x,
-            y: point.y,
-            modifiers,
-          })
         }
         pointAt(tabId, [point], { click: true, sessionId })
-        for (let step = 1; step <= clickCount; step += 1) {
-          const down = await raceWithPendingDialog(
-            tabId,
-            cdp(tabId, "Input.dispatchMouseEvent", {
-              type: "mousePressed",
-              x: point.x,
-              y: point.y,
-              button,
-              clickCount: step,
-              modifiers,
-            }),
-          )
-          if (down.interrupted) {
-            dialogInterrupted = true
-            break
-          }
-          await delay(15)
-          const up = await raceWithPendingDialog(
-            tabId,
-            cdp(tabId, "Input.dispatchMouseEvent", {
-              type: "mouseReleased",
-              x: point.x,
-              y: point.y,
-              button,
-              clickCount: step,
-              modifiers,
-            }),
-          )
-          if (up.interrupted) {
-            dialogInterrupted = true
-            break
-          }
-          if (step < clickCount) {
-            await delay(25)
-          }
-        }
+        const click = clickMouse(tabId, point, { button, modifiers, clickCount })
+        dialogInterrupted = (await raceWithPendingDialog(tabId, click)).interrupted
         clicked = true
       }
 
@@ -205,14 +174,10 @@ export async function pointerAction(tab, params) {
         await typeText(params.text)
         value = await readFieldValue(tabId, point.target)
       }
-    })
-
-    if (clicked && !dialogInterrupted) {
-      await delay(40)
-      if (!hasPendingDialog(tabId)) {
-        await waitForLoad(tabId)
-      }
     }
+
+    const run = () => runWithScopedClipboard(tabId, params?.clipboard === true, act)
+    await (shouldClick ? followReaction(tabId, run, { typed: hasText }) : run())
 
     if (dialogInterrupted || hasPendingDialog(tabId)) {
       const dialog = currentDialogOutcome(tabId)
@@ -238,7 +203,7 @@ export async function pointerAction(tab, params) {
 
     const dialog = currentDialogOutcome(tabId)
     const observation = dialog?.pending ? undefined : await observeTab(tabId, params?.observe)
-    const urlAfter = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? urlBefore
+    const urlAfter = (await urlOf(tab)) || urlBefore
     const urlChanged = clicked ? urlAfter !== urlBefore : undefined
     const openedTabIds = drainOpenedTabs(tabId)
     const warning =
@@ -284,12 +249,11 @@ export async function keyAction(tab, params) {
         pointAt(tabId, [focused.center], { sessionId: params?.sessionId })
       }
     }
-    const urlBefore = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? ""
+    const urlBefore = await urlOf(tab)
     drainOpenedTabs(tabId)
     const repeat = typeof params?.repeat === "number" ? params.repeat : 1
-    const dispatched = await raceWithPendingDialog(
-      tabId,
-      dispatchKeyChord(tabId, params?.key, repeat),
+    const dispatched = await followReaction(tabId, () =>
+      raceWithPendingDialog(tabId, dispatchKeyChord(tabId, params?.key, repeat)),
     )
     if (dispatched.interrupted || hasPendingDialog(tabId)) {
       const dialog = currentDialogOutcome(tabId)
@@ -303,16 +267,12 @@ export async function keyAction(tab, params) {
       }
     }
     const parsed = dispatched.value
-    await delay(40)
-    if (!hasPendingDialog(tabId)) {
-      await waitForLoad(tabId)
-    }
     if (params?.waitFor && !hasPendingDialog(tabId)) {
       await waitForCondition(tabId, params.waitFor)
     }
     const dialog = currentDialogOutcome(tabId)
     const observation = dialog?.pending ? undefined : await observeTab(tabId, params?.observe)
-    const urlAfter = (await chrome.tabs.get(tabId).catch(() => tab))?.url ?? urlBefore
+    const urlAfter = (await urlOf(tab)) || urlBefore
     const openedTabIds = drainOpenedTabs(tabId)
     return {
       tabId,
@@ -361,12 +321,12 @@ export async function uploadAction(tab, params) {
   }
 
   try {
+    markAction(tabId)
     await cdp(tabId, "DOM.setFileInputFiles", { objectId, files })
   } finally {
     await cdp(tabId, "Runtime.releaseObject", { objectId }).catch(() => false)
   }
 
-  await delay(30)
   if (params?.waitFor) {
     await waitForCondition(tabId, params.waitFor)
   }

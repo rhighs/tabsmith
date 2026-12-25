@@ -1,4 +1,4 @@
-import { beginTabWork, detachTab, endTabWork, ensureAttached } from "./cdp.js"
+import { beginTabWork, delay, detachTab, endTabWork, ensureAttached } from "./cdp.js"
 import { waitForLoad } from "./settle.js"
 import {
   assertTabAccess,
@@ -21,6 +21,9 @@ const ALLOWED_SCHEMES = new Set([
   "view-source:",
   "devtools:",
 ])
+
+const OPENED_TAB_TIMEOUT_MS = 300
+const OPENED_TAB_POLL_MS = 5
 
 const { sessionTabs, knownSessions, agentTabs, keepOpenTabs } = ownership
 const tabQueues = new Map()
@@ -64,6 +67,13 @@ function withGroupLock(windowId, fn) {
     }
   })
   return run
+}
+
+export async function waitForOpenedTabs(openerTabId, count) {
+  const deadline = Date.now() + OPENED_TAB_TIMEOUT_MS
+  while ((openedByOpener.get(openerTabId)?.length ?? 0) < count && Date.now() < deadline) {
+    await delay(OPENED_TAB_POLL_MS)
+  }
 }
 
 export function drainOpenedTabs(openerTabId) {

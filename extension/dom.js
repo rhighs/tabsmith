@@ -1,4 +1,4 @@
-import { cdp, delay, evaluate, injectedScript } from "./cdp.js"
+import { delay, evaluate, injectedScript } from "./cdp.js"
 
 const REF_PATTERN = /^e\d{1,5}$/
 
@@ -228,7 +228,10 @@ export async function resolvePoint(tabId, params) {
         for (const frame of frames) {
           frame.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
         }
-        await new Promise((r) => requestAnimationFrame(() => r()))
+        await new Promise((done) => {
+          requestAnimationFrame(done)
+          setTimeout(done, 40)
+        })
         rect = box()
       }
       if (rect.width <= 0 || rect.height <= 0) {
@@ -360,37 +363,5 @@ export async function nudgeAroundStickyOverlay(tabId, point, hitInfo) {
     ...(point.target?.selector ? { selector: point.target.selector } : {}),
     ...(point.target?.text ? { targetText: point.target.text } : {}),
     ...(point.target?.smart ? { smartTarget: point.target.smart } : {}),
-  })
-}
-
-export async function dispatchDrag(tabId, from, dest, modifiers) {
-  await cdp(tabId, "Input.dispatchMouseEvent", {
-    type: "mousePressed",
-    x: from.x,
-    y: from.y,
-    button: "left",
-    clickCount: 1,
-    modifiers,
-  })
-  const steps = 6
-  for (let i = 1; i <= steps; i += 1) {
-    const curX = Math.round(from.x + ((dest.x - from.x) * i) / steps)
-    const curY = Math.round(from.y + ((dest.y - from.y) * i) / steps)
-    await cdp(tabId, "Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: curX,
-      y: curY,
-      buttons: 1,
-      modifiers,
-    })
-    await delay(15)
-  }
-  await cdp(tabId, "Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    x: dest.x,
-    y: dest.y,
-    button: "left",
-    clickCount: 1,
-    modifiers,
   })
 }

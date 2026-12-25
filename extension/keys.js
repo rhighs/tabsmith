@@ -1,4 +1,4 @@
-import { cdp, delay } from "./cdp.js"
+import { cdp } from "./cdp.js"
 
 const MODIFIER_BITS = {
   alt: 1,
@@ -169,67 +169,49 @@ export function parseKeyChord(input) {
   return { ...spec, modifiers }
 }
 
+const pressKey = (tabId, down, up) =>
+  Promise.all([
+    cdp(tabId, "Input.dispatchKeyEvent", down),
+    cdp(tabId, "Input.dispatchKeyEvent", { ...up, type: "keyUp" }),
+  ])
+
 export async function dispatchKeyChord(tabId, chord, repeat = 1) {
   const parsed = parseKeyChord(chord)
   const count = Math.max(1, Math.min(20, Math.round(repeat || 1)))
+  const key = {
+    key: parsed.key,
+    code: parsed.code,
+    windowsVirtualKeyCode: parsed.windowsVirtualKeyCode,
+    nativeVirtualKeyCode: parsed.windowsVirtualKeyCode,
+    modifiers: parsed.modifiers,
+  }
+  const down = {
+    ...key,
+    type: parsed.text ? "keyDown" : "rawKeyDown",
+    ...(parsed.text ? { text: parsed.text, unmodifiedText: parsed.text } : {}),
+    ...(parsed.commands ? { commands: parsed.commands } : {}),
+  }
   for (let i = 0; i < count; i += 1) {
-    const downType = parsed.text ? "keyDown" : "rawKeyDown"
-    await cdp(tabId, "Input.dispatchKeyEvent", {
-      type: downType,
-      key: parsed.key,
-      code: parsed.code,
-      windowsVirtualKeyCode: parsed.windowsVirtualKeyCode,
-      nativeVirtualKeyCode: parsed.windowsVirtualKeyCode,
-      modifiers: parsed.modifiers,
-      ...(parsed.text ? { text: parsed.text, unmodifiedText: parsed.text } : {}),
-      ...(parsed.commands ? { commands: parsed.commands } : {}),
-    })
-    await cdp(tabId, "Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: parsed.key,
-      code: parsed.code,
-      windowsVirtualKeyCode: parsed.windowsVirtualKeyCode,
-      nativeVirtualKeyCode: parsed.windowsVirtualKeyCode,
-      modifiers: parsed.modifiers,
-    })
-    if (i + 1 < count) {
-      await delay(15)
-    }
+    await pressKey(tabId, down, key)
   }
   return parsed
 }
 
 export async function dispatchTextKeystrokes(tabId, text) {
   for (const ch of text) {
-    if (ch === "\n") {
-      await dispatchKeyChord(tabId, "Enter", 1)
+    if (ch === "\n" || ch === "\t") {
+      await dispatchKeyChord(tabId, ch === "\n" ? "Enter" : "Tab")
       continue
     }
-    if (ch === "\t") {
-      await dispatchKeyChord(tabId, "Tab", 1)
-      continue
-    }
-    const upper = ch.toUpperCase()
-    const isUpper = ch >= "A" && ch <= "Z"
-    const spec = resolveKeySpec(ch, isUpper ? 8 : 0)
-    await cdp(tabId, "Input.dispatchKeyEvent", {
-      type: "keyDown",
+    const modifiers = ch >= "A" && ch <= "Z" ? 8 : 0
+    const spec = resolveKeySpec(ch, modifiers)
+    const key = {
       key: ch,
       code: spec.code,
       windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
       nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
-      modifiers: isUpper ? 8 : 0,
-      text: ch,
-      unmodifiedText: ch,
-    })
-    await cdp(tabId, "Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: ch,
-      code: spec.code,
-      windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
-      nativeVirtualKeyCode: spec.windowsVirtualKeyCode,
-      modifiers: isUpper ? 8 : 0,
-    })
-    void upper
+      modifiers,
+    }
+    await pressKey(tabId, { ...key, type: "keyDown", text: ch, unmodifiedText: ch }, key)
   }
 }

@@ -268,7 +268,7 @@ export async function checkCursor({ cdp, popupSession, extensionId, request, wai
     `(() => {
       const send = chrome.debugger.sendCommand.bind(chrome.debugger)
       chrome.debugger.sendCommand = (target, method, params) =>
-        globalThis.cursorOff?.(target.tabId) && method === "Page.createIsolatedWorld"
+        globalThis.cursorOff?.(target.tabId) && params?.expression?.includes("attachShadow")
           ? Promise.reject(new Error("overlay off"))
           : send(target, method, params)
       return true
@@ -436,6 +436,7 @@ export async function checkCursor({ cdp, popupSession, extensionId, request, wai
           node.remove()
         }
       })()`)
+      await Bun.sleep(150)
       const started = performance.now()
       await request("page.text", { tabId: page.id })
       await page.run(`globalThis.stopToggling()`)
@@ -443,7 +444,7 @@ export async function checkCursor({ cdp, popupSession, extensionId, request, wai
     }
     const other = await readWhileToggling("other-element")
     const own = await readWhileToggling("tabsmith-cursor")
-    expect(other > 1_400 && own < 700, "overlay changes hold up settling", { other, own })
+    expect(other > 1_400 && own < 300, "overlay changes hold up settling", { other, own })
   }
 
   const checkReducedMotion = async (page) => {

@@ -1,5 +1,7 @@
 import { followScreen, forgetCursor, markWorking, removeCursor } from "./cursor.js"
 import { clearDialogState, hasPendingDialog, onDialogClosed, onDialogOpening } from "./dialogs.js"
+import { injectedScript } from "./injected-script.js"
+import { forgetPainting, stopPainting } from "./painting.js"
 import {
   clearTelemetry,
   recordConsoleApi,
@@ -10,6 +12,7 @@ import {
   recordNetworkRequest,
   recordNetworkResponse,
 } from "./telemetry.js"
+import { forgetWorld, trackWorld, watchWorld } from "./world.js"
 
 export { injectedScript } from "./injected-script.js"
 
@@ -17,6 +20,8 @@ export const attached = new Set()
 
 const ATTACHED_AT_PREFIX = "tabsmithAttachedAt:"
 const inflightByTab = new Map()
+const actedAtByTab = new Map()
+const networkDoneAtByTab = new Map()
 const activeOpsByTab = new Map()
 const idleTimersByTab = new Map()
 const pendingDetachByTab = new Map()
@@ -124,6 +129,8 @@ export async function detachTab(tabId, force = false) {
         .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: false })
         .catch(() => false)
       await chrome.debugger.detach({ tabId }).catch(() => undefined)
+      forgetPainting(tabId)
+      forgetWorld(tabId)
     }
     await removeAttachedTimestamp(tabId)
   })().finally(() => {
@@ -189,6 +196,7 @@ export function endTabWork(tabId) {
   const next = Math.max(0, (activeOpsByTab.get(tabId) ?? 1) - 1)
   if (next === 0) {
     activeOpsByTab.delete(tabId)
+    stopPainting(tabId)
     if (attached.has(tabId)) {
       markWorking(tabId)
       void recordAttachedTimestamp(tabId)
@@ -217,6 +225,23 @@ function tabInflight(tabId) {
   return map
 }
 
+function finishRequest(tabId, requestId) {
+  if (inflightByTab.get(tabId)?.delete(requestId)) {
+    networkDoneAtByTab.set(tabId, Date.now())
+  }
+}
+
+function forgetTab(tabId) {
+  clearIdleTimer(tabId)
+  attached.delete(tabId)
+  inflightByTab.delete(tabId)
+  actedAtByTab.delete(tabId)
+  networkDoneAtByTab.delete(tabId)
+  forgetPainting(tabId)
+  forgetWorld(tabId)
+  forgetCursor(tabId)
+}
+
 export function clearInflight(tabId) {
   inflightByTab.delete(tabId)
 }
@@ -235,7 +260,19 @@ export function inflightCount(tabId) {
   return map.size
 }
 
+export const markAction = (tabId) => {
+  actedAtByTab.set(tabId, Date.now())
+}
+
+export const lastChange = (tabId) => ({
+  actedAt: actedAtByTab.get(tabId),
+  networkDoneAt: networkDoneAtByTab.get(tabId) ?? 0,
+})
+
 export async function cdp(tabId, method, params = {}) {
+  if (method.startsWith("Input.")) {
+    markAction(tabId)
+  }
   try {
     return await chrome.debugger.sendCommand({ tabId }, method, params)
   } catch (error) {
@@ -274,11 +311,15 @@ async function performAttach(tabId) {
       }
     }
   }
-  await cdp(tabId, "Page.enable", {}).catch(() => false)
-  await cdp(tabId, "Runtime.enable", {}).catch(() => false)
-  await cdp(tabId, "Network.enable", {}).catch(() => false)
-  await cdp(tabId, "Log.enable", {}).catch(() => false)
-  await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => false)
+  const quiet = await injectedScript("quiet")
+  await Promise.allSettled([
+    cdp(tabId, "Page.enable"),
+    watchWorld(tabId, `(${quiet})()`),
+    cdp(tabId, "Runtime.enable"),
+    cdp(tabId, "Network.enable"),
+    cdp(tabId, "Log.enable"),
+    cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }),
+  ])
   attached.add(tabId)
   markWorking(tabId)
   void recordAttachedTimestamp(tabId)
@@ -351,6 +392,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (typeof tabId !== "number") {
     return
   }
+  trackWorld(tabId, method, params)
   if (method === "Runtime.consoleAPICalled") {
     recordConsoleApi(tabId, params)
     return
@@ -380,12 +422,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Network.loadingFinished") {
     recordNetworkFinished(tabId, params)
-    inflightByTab.get(tabId)?.delete(params.requestId)
+    finishRequest(tabId, params.requestId)
     return
   }
   if (method === "Network.loadingFailed") {
     recordNetworkFailed(tabId, params)
-    inflightByTab.get(tabId)?.delete(params.requestId)
+    finishRequest(tabId, params.requestId)
     return
   }
   if (method === "Page.javascriptDialogOpening") {
@@ -399,16 +441,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Page.frameNavigated" && !params?.frame?.parentId) {
     inflightByTab.delete(tabId)
+    actedAtByTab.delete(tabId)
   }
 })
 
 chrome.debugger.onDetach.addListener((source) => {
   if (typeof source.tabId === "number") {
-    clearIdleTimer(source.tabId)
-    attached.delete(source.tabId)
-    inflightByTab.delete(source.tabId)
+    forgetTab(source.tabId)
     clearDialogState(source.tabId, true)
-    forgetCursor(source.tabId)
     void removeAttachedTimestamp(source.tabId)
   }
 })
@@ -423,12 +463,9 @@ chrome.tabs.onActivated.addListener(followScreenInAll)
 chrome.windows.onFocusChanged.addListener(followScreenInAll)
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  clearIdleTimer(tabId)
-  attached.delete(tabId)
-  inflightByTab.delete(tabId)
+  forgetTab(tabId)
   activeOpsByTab.delete(tabId)
   clearDialogState(tabId, false)
-  forgetCursor(tabId)
   clearTelemetry(tabId)
   void removeAttachedTimestamp(tabId)
 })

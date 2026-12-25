@@ -120,55 +120,80 @@
     return parts.join(" ").trim()
   }
 
+  const LABELLED = "input, [aria-label], [placeholder], [title], [name]"
+  const BUTTON_TYPES = new Set(["submit", "button", "reset"])
+
+  const normalized = (text) =>
+    String(text ?? "")
+      .trim()
+      .split(/\s+/)
+      .join(" ")
+      .toLowerCase()
+
   const findByTextDeep = (root, needle, preferInput, frames = []) => {
     const wanted = needle.trim().toLowerCase()
     const matches = []
+    const withoutNeedle = new Set()
+
+    const textOf = (el, tag) => {
+      const covered = withoutNeedle.has(el.parentElement) && !el.hasAttribute("hidden")
+      if (covered && !el.matches(LABELLED)) {
+        withoutNeedle.add(el)
+        return ""
+      }
+      const own = normalized(nodeVisibleText(el))
+      if (own) {
+        if (!own.includes(wanted)) {
+          withoutNeedle.add(el)
+        }
+        return own
+      }
+      const isButton = tag === "input" && BUTTON_TYPES.has(String(el.type || "").toLowerCase())
+      return normalized(
+        (isButton && el.value) ||
+          el.getAttribute("aria-label") ||
+          el.getAttribute("placeholder") ||
+          el.getAttribute("title") ||
+          el.getAttribute("name"),
+      )
+    }
+
+    const isShown = (el) => {
+      const rect = el.getBoundingClientRect()
+      return (
+        rect.width >= 4 &&
+        rect.height >= 4 &&
+        isElementVisible(el) &&
+        !el.closest("[data-tabsmith-annotate]")
+      )
+    }
+
     const walk = (nodeRoot, curFrames) => {
       const nodes = nodeRoot.querySelectorAll ? nodeRoot.querySelectorAll("*") : []
       for (const el of nodes) {
-        if (el.closest?.("[data-tabsmith-annotate]")) {
-          continue
-        }
-        const rect = el.getBoundingClientRect()
-        if (rect.width >= 4 && rect.height >= 4 && isElementVisible(el)) {
-          const tag = el.tagName.toLowerCase()
-          const inputType = tag === "input" ? String(el.type || "").toLowerCase() : ""
-          const valueLabel =
-            tag === "input" &&
-            (inputType === "submit" || inputType === "button" || inputType === "reset")
-              ? el.value
-              : ""
-          const rawText =
-            nodeVisibleText(el) ||
-            valueLabel ||
-            el.getAttribute("aria-label") ||
-            el.getAttribute("placeholder") ||
-            el.getAttribute("title") ||
-            el.getAttribute("name") ||
-            ""
-          const text = String(rawText).trim().split(/\s+/).join(" ").toLowerCase()
-          if (text && (text === wanted || text.includes(wanted))) {
-            const interactiveBonus =
-              INTERACTIVE_TAGS.has(tag) || el.hasAttribute("role") || el.isContentEditable ? 1 : 0
-            const inputBonus =
-              preferInput &&
-              (tag === "input" ||
-                tag === "textarea" ||
-                tag === "select" ||
-                tag === "label" ||
-                el.isContentEditable)
-                ? 1
-                : 0
-            matches.push({
-              el,
-              frames: curFrames,
-              inputBonus,
-              interactiveBonus,
-              exact: text === wanted,
-              len: text.length,
-              depth: depthOf(el),
-            })
-          }
+        const tag = el.tagName.toLowerCase()
+        const text = textOf(el, tag)
+        if (text.includes(wanted) && isShown(el)) {
+          const interactiveBonus =
+            INTERACTIVE_TAGS.has(tag) || el.hasAttribute("role") || el.isContentEditable ? 1 : 0
+          const inputBonus =
+            preferInput &&
+            (tag === "input" ||
+              tag === "textarea" ||
+              tag === "select" ||
+              tag === "label" ||
+              el.isContentEditable)
+              ? 1
+              : 0
+          matches.push({
+            el,
+            frames: curFrames,
+            inputBonus,
+            interactiveBonus,
+            exact: text === wanted,
+            len: text.length,
+            depth: depthOf(el),
+          })
         }
         if (el.shadowRoot) {
           walk(el.shadowRoot, curFrames)

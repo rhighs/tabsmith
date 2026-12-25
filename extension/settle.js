@@ -1,11 +1,20 @@
-import { delay, evaluate, inflightCount } from "./cdp.js"
+import { delay, evaluate, inflightCount, injectedScript, lastChange } from "./cdp.js"
 import { assertNoPendingDialog, hasPendingDialog, raceWithPendingDialog } from "./dialogs.js"
+import { evaluateInWorld, mainFrameOf } from "./world.js"
 
 const DEFAULT_LOAD_TIMEOUT_MS = 8_000
 const DEFAULT_WAIT_TIMEOUT_MS = 8_000
-const DEFAULT_QUIET_MS = 120
 const DEFAULT_SETTLE_MAX_MS = 2_000
-const POLL_STEP_MS = 50
+const QUIET_MS = 120
+const REACTED_QUIET_MS = 50
+const POLL_STEP_MS = 10
+const LEAVE_TIMEOUT_MS = 500
+const NEXT_FRAME = `new Promise((done) => {
+  requestAnimationFrame(() => setTimeout(done))
+  setTimeout(done, 100)
+})`
+const AFTER_HANDLERS = "undefined"
+const AFTER_QUEUED_TIMERS = "new Promise((done) => setTimeout(() => setTimeout(done)))"
 
 export function waitForNextCompleteHandle(tabId, timeoutMs = DEFAULT_LOAD_TIMEOUT_MS) {
   let cancel = () => undefined
@@ -82,75 +91,38 @@ export function isSameDocumentNavigation(currentUrl, nextUrl) {
   }
 }
 
-async function waitForDomQuiet(tabId, quietMs, capMs) {
-  const expression = `new Promise((resolve) => {
-    const quietMs = ${Math.max(20, Math.round(quietMs))}
-    const capMs = ${Math.max(40, Math.round(capMs))}
-    const root = document.documentElement || document
-    let settled = false
-    let observer
-    let quietTimer
-    let capTimer
-    const finish = (ok) => {
-      if (settled) return
-      settled = true
-      if (quietTimer) clearTimeout(quietTimer)
-      if (capTimer) clearTimeout(capTimer)
-      if (observer) observer.disconnect()
-      resolve(ok)
-    }
-    const schedule = () => {
-      if (quietTimer) clearTimeout(quietTimer)
-      quietTimer = setTimeout(() => finish(true), quietMs)
-    }
-    capTimer = setTimeout(() => finish(false), capMs)
-    if (root && typeof MutationObserver === "function") {
-      observer = new MutationObserver((records) => {
-        for (const rec of records) {
-          const node = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target?.parentElement
-          if (node && typeof node.closest === "function" && node.closest("[data-tabsmith-annotate]")) continue
-          if ([...rec.addedNodes, ...rec.removedNodes].every((n) => n.localName === "tabsmith-cursor")) continue
-          schedule()
-          return
-        }
-      })
-      observer.observe(root, { childList: true, subtree: true })
-    }
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", schedule, { once: true })
-    } else {
-      schedule()
-    }
-  })`
-  return evaluate(tabId, expression, true)
+const within = (promise, ms) => {
+  let timer
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms, false)
+  })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
 }
 
-export async function settlePage(tabId, options = {}) {
-  const quietMs = options.quietMs ?? DEFAULT_QUIET_MS
-  const maxWaitMs = options.maxWaitMs ?? DEFAULT_SETTLE_MAX_MS
-  const deadline = Date.now() + maxWaitMs
+async function waitForQuiet(tabId, giveUpAt) {
+  const { actedAt, networkDoneAt } = lastChange(tabId)
+  const ask = {
+    quietMs: QUIET_MS,
+    reactedMs: actedAt === undefined ? QUIET_MS : REACTED_QUIET_MS,
+    actedAt: Math.max(actedAt ?? 0, networkDoneAt),
+    giveUpAt,
+  }
+  const quiet = await injectedScript("quiet")
+  return evaluateInWorld(tabId, `(${quiet})(${JSON.stringify(ask)})`, true)
+}
 
-  while (Date.now() < deadline) {
-    if (hasPendingDialog(tabId)) {
-      return false
-    }
-    while (inflightCount(tabId) > 0 && Date.now() < deadline) {
-      if (hasPendingDialog(tabId)) {
-        return false
-      }
+export async function settlePage(tabId, { maxWaitMs = DEFAULT_SETTLE_MAX_MS } = {}) {
+  const deadline = Date.now() + maxWaitMs
+  while (Date.now() < deadline && !hasPendingDialog(tabId)) {
+    if (inflightCount(tabId) > 0) {
       await delay(POLL_STEP_MS)
+      continue
     }
-    const remaining = deadline - Date.now()
-    if (remaining <= 0 || hasPendingDialog(tabId)) {
-      return false
-    }
-    let raceTimer
     try {
-      const capPromise = new Promise((resolve) => {
-        raceTimer = setTimeout(() => resolve(false), remaining + 80)
-      })
-      const quietRun = waitForDomQuiet(tabId, quietMs, remaining)
-      const outcome = await raceWithPendingDialog(tabId, Promise.race([quietRun, capPromise]))
+      const outcome = await raceWithPendingDialog(
+        tabId,
+        within(waitForQuiet(tabId, deadline), deadline - Date.now() + 80),
+      )
       if (outcome.interrupted) {
         return false
       }
@@ -158,18 +130,71 @@ export async function settlePage(tabId, options = {}) {
         return Boolean(outcome.value)
       }
     } catch {
-      const stillLeft = deadline - Date.now()
-      if (stillLeft <= 0 || hasPendingDialog(tabId)) {
-        return false
-      }
-      await delay(Math.min(100, stillLeft))
-    } finally {
-      if (raceTimer) {
-        clearTimeout(raceTimer)
-      }
+      await delay(POLL_STEP_MS)
     }
   }
   return false
+}
+
+export async function waitForFrame(tabId) {
+  const frame = evaluateInWorld(tabId, NEXT_FRAME, true).catch(() => undefined)
+  await raceWithPendingDialog(tabId, frame)
+}
+
+export function watchReaction(tabId) {
+  let openedTabs = 0
+  let leaving = false
+  let loading = false
+  let arrive
+  const arrived = new Promise((resolve) => {
+    arrive = resolve
+  })
+
+  const onEvent = (source, method, params) => {
+    if (source.tabId !== tabId) {
+      return
+    }
+    if (method === "Page.windowOpen") {
+      openedTabs += 1
+      return
+    }
+    if (params?.frameId !== mainFrameOf(tabId)) {
+      return
+    }
+    if (method === "Page.frameRequestedNavigation") {
+      leaving ||= params.disposition === undefined || params.disposition === "currentTab"
+    } else if (method === "Page.frameStartedLoading") {
+      loading = true
+    } else if (loading && method === "Page.frameStoppedLoading") {
+      arrive()
+    }
+  }
+  chrome.debugger.onEvent.addListener(onEvent)
+
+  const follow = async (typed) => {
+    const reacted = typed ? AFTER_HANDLERS : AFTER_QUEUED_TIMERS
+    await evaluateInWorld(tabId, reacted, true).catch(() => undefined)
+    if (leaving && !loading) {
+      const givenUpAt = Date.now() + LEAVE_TIMEOUT_MS
+      while (!loading && Date.now() < givenUpAt) {
+        await delay(POLL_STEP_MS)
+      }
+    }
+    if (loading) {
+      await arrived
+    }
+  }
+
+  return {
+    async finish({ typed = false } = {}) {
+      try {
+        await raceWithPendingDialog(tabId, within(follow(typed), DEFAULT_LOAD_TIMEOUT_MS))
+      } finally {
+        chrome.debugger.onEvent.removeListener(onEvent)
+      }
+      return { openedTabs }
+    },
+  }
 }
 
 export function normalizeWaitFor(raw) {

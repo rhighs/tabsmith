@@ -69,12 +69,18 @@ function installChrome({
       return { frameTree: { frame: { id: "top" } } }
     }
     if (method === "Page.createIsolatedWorld") {
-      if (overlay === "reject") {
-        throw new Error("no world")
-      }
-      return overlay === "hang" ? new Promise(() => undefined) : { executionContextId: 7 }
+      return { executionContextId: 7 }
     }
     if (method === "Runtime.evaluate" && params.contextId !== undefined) {
+      if (!String(params.expression).includes("attachShadow")) {
+        return { result: { value: true } }
+      }
+      if (overlay === "reject") {
+        throw new Error("not drawn")
+      }
+      if (overlay === "hang") {
+        return new Promise(() => undefined)
+      }
       const state = overlayState(String(params.expression))
       states.push(state)
       calls.push(`overlay ${state.op ?? "draw"}`)

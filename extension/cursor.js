@@ -1,5 +1,6 @@
 import { hasPendingDialog } from "./dialogs.js"
 import { injectedScript } from "./injected-script.js"
+import { evaluateInWorld } from "./world.js"
 
 const WAIT_MS = 250
 const IDLE_MS = 20_000
@@ -7,8 +8,6 @@ const queueByTab = new Map()
 const lastByTab = new Map()
 const workedAt = new Map()
 const offScreen = new Set()
-
-const send = (tabId, method, params = {}) => chrome.debugger.sendCommand({ tabId }, method, params)
 
 const fadeIn = (tabId) => (workedAt.get(tabId) ?? 0) + IDLE_MS - Date.now()
 
@@ -19,15 +18,7 @@ async function isOnScreen(tabId) {
 
 async function draw(tabId, state) {
   const script = await injectedScript("cursor")
-  const { frameTree } = await send(tabId, "Page.getFrameTree")
-  const { executionContextId } = await send(tabId, "Page.createIsolatedWorld", {
-    frameId: frameTree.frame.id,
-    worldName: "tabsmith",
-  })
-  await send(tabId, "Runtime.evaluate", {
-    contextId: executionContextId,
-    expression: `(${script})(${JSON.stringify(state)})`,
-  })
+  await evaluateInWorld(tabId, `(${script})(${JSON.stringify(state)})`)
 }
 
 function enqueue(tabId, task) {

@@ -1,9 +1,10 @@
-import { cdp, delay, ensureAttached, evaluate, injectedScript } from "./cdp.js"
+import { cdp, ensureAttached, evaluate, injectedScript, markAction } from "./cdp.js"
 import { pointAt } from "./cursor.js"
 import { assertNoPendingDialog, currentDialogOutcome, hasPendingDialog } from "./dialogs.js"
 import { VISIBLE_CENTER } from "./dom.js"
 import { observeTab } from "./observe.js"
-import { waitForCondition } from "./settle.js"
+import { keepPainting } from "./painting.js"
+import { waitForCondition, waitForFrame } from "./settle.js"
 
 const VALID_DIRECTIONS = new Set(["up", "down", "left", "right", "top", "bottom"])
 
@@ -17,6 +18,7 @@ export async function trySelectOption(tabId, target, desiredValue) {
     return { isSelect: false }
   }
   const finderExpr = await resolveExpr(target)
+  markAction(tabId)
   const outcome = await evaluate(
     tabId,
     `(() => {
@@ -83,6 +85,8 @@ export async function scrollAction(tab, params, target) {
       ? Math.round(params.amount)
       : 600
   const finderExpr = target ? await resolveExpr(target) : "null"
+  markAction(tabId)
+  keepPainting(tabId)
 
   if (params?.wheel === true && direction && direction !== "top" && direction !== "bottom") {
     const center = await evaluate(
@@ -110,7 +114,7 @@ export async function scrollAction(tab, params, target) {
       deltaX,
       deltaY,
     })
-    await delay(50)
+    await waitForFrame(tabId)
   }
 
   const { center, ...metrics } = await evaluate(
@@ -184,7 +188,7 @@ export async function scrollAction(tab, params, target) {
   if (center) {
     pointAt(tabId, [center], { sessionId: params?.sessionId })
   }
-  await delay(40)
+  await waitForFrame(tabId)
   if (params?.waitFor && !hasPendingDialog(tabId)) {
     await waitForCondition(tabId, params.waitFor)
   }

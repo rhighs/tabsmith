@@ -267,26 +267,27 @@
     return fallbackRowHint(el)
   }
 
-  const isHiddenByAncestor = (el, win) => {
-    let cur = el
-    let guard = 0
-    while (cur && cur.nodeType === 1 && guard < 20) {
-      guard += 1
-      if (cur.hasAttribute("inert") || cur.getAttribute("aria-hidden") === "true") {
-        return true
-      }
-      const st = win.getComputedStyle(cur)
-      if (
-        st.display === "none" ||
-        st.visibility === "hidden" ||
-        st.visibility === "collapse" ||
-        st.opacity === "0"
-      ) {
-        return true
-      }
-      cur = cur.parentElement
+  const hiddenByEl = new Map()
+
+  const isHidden = (el, win) => {
+    if (el?.nodeType !== 1) {
+      return false
     }
-    return false
+    const known = hiddenByEl.get(el)
+    if (known !== undefined) {
+      return known
+    }
+    const st = win.getComputedStyle(el)
+    const hidden =
+      el.hasAttribute("inert") ||
+      el.getAttribute("aria-hidden") === "true" ||
+      st.display === "none" ||
+      st.visibility === "hidden" ||
+      st.visibility === "collapse" ||
+      st.opacity === "0" ||
+      isHidden(el.parentElement, win)
+    hiddenByEl.set(el, hidden)
+    return hidden
   }
 
   const isInteractive = (el, style, rect, viewArea) => {
@@ -393,6 +394,112 @@
   let total = 0
   const viewArea = window.innerWidth * window.innerHeight
 
+  const addElement = (el, rootNode, doc, frames, rect, offsetX, offsetY, clip) => {
+    const tag = el.tagName.toLowerCase()
+    const type = el.getAttribute("type")
+    const role = el.getAttribute("role")
+    const lowerType = String(type || el.type || "").toLowerCase()
+    const isPassword = tag === "input" && lowerType === "password"
+    const text = labelFor(el, doc, isPassword)
+    let value
+    if (!isPassword) {
+      if (
+        tag === "input" &&
+        lowerType !== "checkbox" &&
+        lowerType !== "radio" &&
+        lowerType !== "button" &&
+        lowerType !== "submit"
+      ) {
+        const val = clean(el.value)
+        if (val) {
+          value = val
+        }
+      } else if (tag === "textarea" || tag === "select") {
+        const val = clean(el.value)
+        if (val) {
+          value = val
+        }
+      }
+    }
+
+    const haystack = [text, value, tag, role, type, el.href].filter(Boolean).join(" ").toLowerCase()
+    if (!filterText || haystack.includes(filterText)) {
+      total += 1
+      if (elements.length < limit) {
+        nextRefIndex += 1
+        const ref = `e${nextRefIndex}`
+        el.setAttribute("data-tabsmith-ref", ref)
+        refs.set(ref, { el, frames, epoch })
+
+        const boxX = Math.round(rect.left + offsetX)
+        const boxY = Math.round(rect.top + offsetY)
+        const boxW = Math.round(rect.width)
+        const boxH = Math.round(rect.height)
+        const entry = {
+          ref,
+          tag,
+          text,
+          rect: { x: boxX, y: boxY, width: boxW, height: boxH },
+        }
+        if (role) {
+          entry.role = role
+        }
+        if (type) {
+          entry.type = type
+        }
+        if (value !== undefined) {
+          entry.value = value
+        }
+        if (el.href) {
+          entry.href = el.href
+        }
+
+        const isCheckable =
+          (tag === "input" && (lowerType === "checkbox" || lowerType === "radio")) ||
+          (role !== null && CHECKABLE_ROLES.has(role))
+        if (isCheckable) {
+          const ariaChecked = el.getAttribute("aria-checked")
+          entry.checked = ariaChecked !== null ? ariaChecked === "true" : Boolean(el.checked)
+        }
+        const ariaSelected = el.getAttribute("aria-selected")
+        if (ariaSelected === "true" || el.selected === true) {
+          entry.selected = true
+        }
+        if (el.disabled === true || el.getAttribute("aria-disabled") === "true") {
+          entry.disabled = true
+        }
+        const ariaExpanded = el.getAttribute("aria-expanded")
+        if (ariaExpanded !== null) {
+          entry.expanded = ariaExpanded === "true"
+        } else if (
+          tag === "summary" &&
+          el.parentElement &&
+          el.parentElement.tagName === "DETAILS"
+        ) {
+          entry.expanded = Boolean(el.parentElement.open)
+        }
+        if (el.required === true || el.getAttribute("aria-required") === "true") {
+          entry.required = true
+        }
+        if (el.getAttribute("aria-invalid") === "true") {
+          entry.invalid = true
+        }
+        if (rootNode.activeElement === el || doc.activeElement === el) {
+          entry.focused = true
+        }
+        if (
+          boxY + boxH <= clip.top ||
+          boxY >= clip.bottom ||
+          boxX + boxW <= clip.left ||
+          boxX >= clip.right
+        ) {
+          entry.offscreen = true
+        }
+        elements.push(entry)
+      }
+    }
+  }
+
   const consider = (el, rootNode, doc, win, frames, offsetX, offsetY, clip) => {
     if (el?.nodeType !== 1 || seen.has(el)) {
       return
@@ -403,118 +510,16 @@
     }
 
     const rect = el.getBoundingClientRect()
-    const style = win.getComputedStyle(el)
     if (
       rect.width >= 4 &&
       rect.height >= 4 &&
-      !isHiddenByAncestor(el, win) &&
-      isInteractive(el, style, rect, viewArea)
+      isInteractive(el, win.getComputedStyle(el), rect, viewArea) &&
+      !isHidden(el, win)
     ) {
-      const tag = el.tagName.toLowerCase()
-      const type = el.getAttribute("type")
-      const role = el.getAttribute("role")
-      const lowerType = String(type || el.type || "").toLowerCase()
-      const isPassword = tag === "input" && lowerType === "password"
-      const text = labelFor(el, doc, isPassword)
-      let value
-      if (!isPassword) {
-        if (
-          tag === "input" &&
-          lowerType !== "checkbox" &&
-          lowerType !== "radio" &&
-          lowerType !== "button" &&
-          lowerType !== "submit"
-        ) {
-          const val = clean(el.value)
-          if (val) {
-            value = val
-          }
-        } else if (tag === "textarea" || tag === "select") {
-          const val = clean(el.value)
-          if (val) {
-            value = val
-          }
-        }
-      }
-
-      const haystack = [text, value, tag, role, type, el.href]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-      if (!filterText || haystack.includes(filterText)) {
+      if (!filterText && elements.length >= limit) {
         total += 1
-        if (elements.length < limit) {
-          nextRefIndex += 1
-          const ref = `e${nextRefIndex}`
-          el.setAttribute("data-tabsmith-ref", ref)
-          refs.set(ref, { el, frames, epoch })
-
-          const boxX = Math.round(rect.left + offsetX)
-          const boxY = Math.round(rect.top + offsetY)
-          const boxW = Math.round(rect.width)
-          const boxH = Math.round(rect.height)
-          const entry = {
-            ref,
-            tag,
-            text,
-            rect: { x: boxX, y: boxY, width: boxW, height: boxH },
-          }
-          if (role) {
-            entry.role = role
-          }
-          if (type) {
-            entry.type = type
-          }
-          if (value !== undefined) {
-            entry.value = value
-          }
-          if (el.href) {
-            entry.href = el.href
-          }
-
-          const isCheckable =
-            (tag === "input" && (lowerType === "checkbox" || lowerType === "radio")) ||
-            (role !== null && CHECKABLE_ROLES.has(role))
-          if (isCheckable) {
-            const ariaChecked = el.getAttribute("aria-checked")
-            entry.checked = ariaChecked !== null ? ariaChecked === "true" : Boolean(el.checked)
-          }
-          const ariaSelected = el.getAttribute("aria-selected")
-          if (ariaSelected === "true" || el.selected === true) {
-            entry.selected = true
-          }
-          if (el.disabled === true || el.getAttribute("aria-disabled") === "true") {
-            entry.disabled = true
-          }
-          const ariaExpanded = el.getAttribute("aria-expanded")
-          if (ariaExpanded !== null) {
-            entry.expanded = ariaExpanded === "true"
-          } else if (
-            tag === "summary" &&
-            el.parentElement &&
-            el.parentElement.tagName === "DETAILS"
-          ) {
-            entry.expanded = Boolean(el.parentElement.open)
-          }
-          if (el.required === true || el.getAttribute("aria-required") === "true") {
-            entry.required = true
-          }
-          if (el.getAttribute("aria-invalid") === "true") {
-            entry.invalid = true
-          }
-          if (rootNode.activeElement === el || doc.activeElement === el) {
-            entry.focused = true
-          }
-          if (
-            boxY + boxH <= clip.top ||
-            boxY >= clip.bottom ||
-            boxX + boxW <= clip.left ||
-            boxX >= clip.right
-          ) {
-            entry.offscreen = true
-          }
-          elements.push(entry)
-        }
+      } else {
+        addElement(el, rootNode, doc, frames, rect, offsetX, offsetY, clip)
       }
     }
 
