@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "tabsmith",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Fast, parallel CLI and Chrome extension that lets agents drive your real, signed-in browser.",
   "license": "MIT",
