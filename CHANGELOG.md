@@ -2,6 +2,29 @@
 
 All notable changes to Tabsmith. Generated from conventional commits with `git cliff -o CHANGELOG.md`.
 
+## [0.6.0] - 2026-12-25
+
+### Features
+
+- Black design, tail-less agent pointer and a quieter popup
+
+### Performance
+
+- **extension:** Send input at once and wait for real page reactions
+- **cli:** Start from bytecode
+- **extension:** Check wait conditions every 20 ms
+
+### Documentation
+
+- Say what Tabsmith does in plain words
+
+### Tests
+
+- **e2e:** Cover what a click can set off
+
+### Chores
+
+- **release:** Prepare 0.6.0
 ## [0.5.0] - 2026-12-25
 
 ### Features
@@ -29,6 +52,7 @@ All notable changes to Tabsmith. Generated from conventional commits with `git c
 ### Documentation
 
 - **brand:** Simplify logo and use centered logo instead of README banner
+- **release:** Update changelog for 0.5.0
 
 ### Tests
 
