@@ -8,6 +8,7 @@ const DEFAULT_SETTLE_MAX_MS = 2_000
 const QUIET_MS = 120
 const REACTED_QUIET_MS = 50
 const POLL_STEP_MS = 10
+const CONDITION_POLL_MS = 20
 const LEAVE_TIMEOUT_MS = 500
 const NEXT_FRAME = `new Promise((done) => {
   requestAnimationFrame(() => setTimeout(done))
@@ -401,7 +402,7 @@ export async function waitForCondition(tabId, rawWaitFor) {
         }
       }
     }
-    await delay(Math.min(80, Math.max(10, deadline - Date.now())))
+    await delay(CONDITION_POLL_MS)
   }
 
   throw new Error(
