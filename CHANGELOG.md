@@ -2,6 +2,15 @@
 
 All notable changes to Tabsmith. Generated from conventional commits with `git cliff -o CHANGELOG.md`.
 
+## [0.6.1] - 2026-12-25
+
+### Fixes
+
+- **install:** Name the popup button as it is
+
+### Chores
+
+- **release:** Prepare 0.6.1
 ## [0.6.0] - 2026-12-25
 
 ### Features
@@ -17,6 +26,7 @@ All notable changes to Tabsmith. Generated from conventional commits with `git c
 ### Documentation
 
 - Say what Tabsmith does in plain words
+- **release:** Update changelog for 0.6.0
 
 ### Tests
 
