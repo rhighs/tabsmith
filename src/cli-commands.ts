@@ -456,7 +456,7 @@ export const runCopy = async (
   }
 }
 
-const RELOAD_POLL_MS = 150
+const RELOAD_POLL_MS = 20
 
 export const isBrowserConnected = async (
   channel: ManagedBrowserChannel,

@@ -319,8 +319,8 @@ describe("status, doctor and extension reload", () => {
           await Bun.sleep(50)
           a.close()
           await Bun.sleep(800)
-          await authenticate(port, A)
           returnedAt = Date.now()
+          await authenticate(port, A)
         })
 
       const result = await run(["extension", "reload", ...args])
