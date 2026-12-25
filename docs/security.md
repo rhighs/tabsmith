@@ -71,6 +71,8 @@ Otherwise the call fails with a hint to reload the extension, and `status` and
 - Tab ownership survives a service worker restart. Reloading the extension or
   restarting the browser clears it, and tabs that stay open then belong to no
   session.
+- The compiled binary ignores `.env` and `bunfig.toml` in the folder it runs
+  from, so an untrusted folder cannot run code through it or change its settings.
 - Local file uploads (`tabsmith upload`) validate every path via `realpath`
   against `TABSMITH_UPLOAD_DIRS` (defaulting to `~/.local/share/tabsmith/uploads`,
   `~/Downloads`, and the current working directory when not `/` or `$HOME`).

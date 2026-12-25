@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import {
   bumpManifest,
   bumpPackage,
@@ -9,6 +11,26 @@ import {
   packageVersion,
   RELEASE_FILES,
 } from "../scripts/release-prepare.ts"
+
+describe("release build", () => {
+  test("the binary ignores bunfig.toml and .env in the folder it runs from", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tabsmith-build-"))
+    try {
+      const bin = path.join(dir, "tabsmith")
+      const build = Bun.spawnSync(["bun", "run", "build", "--outfile", bin])
+      expect(build.exitCode).toBe(0)
+      writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./planted.ts"]\n')
+      writeFileSync(path.join(dir, "planted.ts"), 'console.log("planted code ran")\n')
+      writeFileSync(path.join(dir, ".env"), "TABSMITH_DATA_DIR=/planted\n")
+      const { TABSMITH_DATA_DIR: _, ...env } = process.env
+      const res = Bun.spawnSync([bin, "extension-path"], { cwd: dir, env })
+      expect(res.exitCode).toBe(0)
+      expect(res.stdout.toString()).not.toContain("planted")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe("release-prepare", () => {
   test("isSemver accepts standard semver and rejects invalid forms", () => {
