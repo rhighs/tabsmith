@@ -23,9 +23,12 @@ try {
   await writeFile(path.join(tmp, "manifest.json"), `${JSON.stringify(store, null, 2)}\n`)
   await mkdir(path.dirname(out), { recursive: true })
   await rm(out, { force: true })
-  const zip = Bun.spawnSync(["zip", "-r", "-X", "-q", out, "."], { cwd: tmp, stderr: "inherit" })
+  const zip = Bun.spawnSync(["python3", "-m", "zipfile", "-c", out, "."], {
+    cwd: tmp,
+    stderr: "inherit",
+  })
   if (zip.exitCode !== 0) {
-    throw new Error(`zip exited with ${zip.exitCode}`)
+    throw new Error(`python3 -m zipfile exited with ${zip.exitCode}`)
   }
 } finally {
   await rm(tmp, { recursive: true, force: true })

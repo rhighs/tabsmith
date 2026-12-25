@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { releaseTarget } from "../src/update.ts"
 import { checkTag, isSemver, manifestVersions, packageVersion } from "./release-prepare.ts"
 
 const root = path.resolve(import.meta.dir, "..")
@@ -44,6 +45,18 @@ const sha256File = async (file: string): Promise<string> =>
     .update(await readFile(file))
     .digest("hex")
 
+const SIGN =
+  process.platform === "darwin"
+    ? ["codesign", "--force", "--sign", "-"]
+    : ["rcodesign", "sign", "--binary-identifier", "tabsmith"]
+
+const smoke = (bin: string, version: string) => {
+  const reported = run([bin, "--version"], path.dirname(bin))
+  if (reported !== version) {
+    throw new Error(`${bin} reports ${reported}, not ${version}`)
+  }
+}
+
 const build = async (
   src: string,
   out: string,
@@ -58,12 +71,12 @@ const build = async (
     const stage = path.join(out, `stage-${target}`)
     await mkdir(stage, { recursive: true })
     const bin = path.join(stage, "tabsmith")
-    loud(
-      ["bun", "build", "--compile", `--target=${bunTarget}`, "src/cli.ts", "--outfile", bin],
-      src,
-    )
+    loud(["bun", "run", "build", `--target=${bunTarget}`, "--outfile", bin], src)
     if (target.startsWith("darwin-")) {
-      run(["codesign", "--force", "--sign", "-", bin], src)
+      run([...SIGN, bin], src)
+    }
+    if (target === releaseTarget(process.platform, process.arch, false)) {
+      smoke(bin, tag.replace(/^v/, ""))
     }
     for (const item of ["extension", "README.md", "LICENSE"]) {
       await cp(path.join(src, item), path.join(stage, item), { recursive: true })

@@ -39,7 +39,7 @@ git push origin main && git push origin v0.4.3
 bun run publish v0.4.3
 ```
 
-`bun run publish vX.Y.Z` verifies the tag against both manifests, builds and smokes `tabsmith` for release targets, packages `tabsmith-browser-bridge-vX.Y.Z.zip`, generates `checksums.txt` and `latest.json`, and publishes the GitHub Release locally.
+`bun run publish vX.Y.Z` verifies the tag against both manifests, builds `tabsmith` for every release target, signs the darwin binaries, packages `tabsmith-browser-bridge-vX.Y.Z.zip`, generates `checksums.txt` and `latest.json`, and publishes the GitHub Release locally.
 
 ## Chrome Web Store
 
