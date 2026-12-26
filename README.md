@@ -92,4 +92,6 @@ tabsmith screenshot --tab "$T" --annotate --out shot.png
 
 Full command reference: [docs/cli.md](docs/cli.md).
 
+I also work on [Superaligned](https://github.com/superaligned-to/superaligned), one memory for the coding agents you use. It's open source and runs on your own machine.
+
 MIT licensed. See [LICENSE](LICENSE).
