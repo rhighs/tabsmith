@@ -2,11 +2,30 @@
 
 All notable changes to Tabsmith. Generated from conventional commits with `git cliff -o CHANGELOG.md`.
 
+## [0.7.0] - 2026-12-28
+
+### Features
+
+- Add desktop OS support, cross-platform services, and mainstream Chromium browsers
+
+### Documentation
+
+- **readme:** Mention superaligned (#1)
+- Document Windows install, cross-platform services, Chromium browsers, and privacy policy
+
+### Chores
+
+- **brand:** Simplify logo and icons to a blocky monochrome pixel mark
+- **release:** Prepare 0.7.0
 ## [0.6.1] - 2026-12-25
 
 ### Fixes
 
 - **install:** Name the popup button as it is
+
+### Documentation
+
+- **release:** Update changelog for 0.6.1
 
 ### Chores
 
