@@ -1,7 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Tabsmith">
-  <rect x="4" y="4" width="504" height="504" rx="116" fill="#0a0a0a" stroke="#333" stroke-width="8"/>
-  <g fill="#fff" transform="translate(256 256) scale(1.18) translate(-265 -259)">
-    <path d="M200 134h156c14 0 26 9 30 23l12 47H158l12-47c4-14 16-23 30-23z"/>
-    <path d="M98 228h316c10 0 18 8 18 18v29c0 10-8 18-18 18h-53c-11 0-20 9-20 20v6c0 11 9 20 20 20h17c7 0 13 4 16 11l14 34H175l14-34c3-7 9-11 16-11h17c11 0 20-9 20-20v-6c0-11-9-20-20-20h-22c-50 0-93-22-117-52-5-5 1-13 15-13z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" width="512" height="512" shape-rendering="crispEdges" role="img" aria-label="Tabsmith">
+  <rect width="8" height="8" fill="#0a0a0a"/>
+  <g fill="#ffffff">
+    <rect x="3" y="1" width="3" height="1"/>
+    <rect x="1" y="3" width="6" height="1"/>
+    <rect x="2" y="4" width="5" height="1"/>
+    <rect x="3" y="5" width="3" height="1"/>
+    <rect x="2" y="6" width="5" height="1"/>
   </g>
 </svg>
