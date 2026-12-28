@@ -42,7 +42,7 @@ Do not call a change done on a subset of the gate.
 
 - Tabsmith is CLI-only (no MCP server, no `@modelcontextprotocol/sdk`, no `zod`).
 - The bridge binds `127.0.0.1` only. Never add a wildcard bind.
-- The bridge daemon runs under launchd via `tabsmith service` (`tabsmith daemon`). Do not document raw background jobs (`&`, `nohup`) as the way to keep it alive.
+- The bridge daemon runs under launchd (macOS), systemd (Linux), or Task Scheduler (Windows) via `tabsmith service` (`tabsmith daemon`). Do not document raw background jobs (`&`, `nohup`) as the way to keep it alive.
 - Pairing is required. The extension origin is pinned. Do not add a URL-parameter bypass.
 - Only CLI modules (`src/cli.ts`, `src/cli-commands.ts`, `src/cli-service.ts`, `src/cli-doctor.ts`, `src/cli-update.ts`) write human output to stdout. Runtime daemon logs go to stderr.
 - Keep the runtime dependency count at or below 2. Raise the ceiling in this file and `scripts/guards.ts` when it changes.

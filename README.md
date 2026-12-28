@@ -11,6 +11,7 @@
   <a href="docs/quickstart.md">Quickstart</a> |
   <a href="docs/cli.md">CLI reference</a> |
   <a href="docs/security.md">Security</a> |
+  <a href="docs/privacy.md">Privacy</a> |
   <a href="docs/development.md">Development</a> |
   <a href="CONTRIBUTING.md">Contributing</a> |
   <a href="RELEASING.md">Releasing</a> |
@@ -33,14 +34,18 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/rhighs/tabsmith/main/install.sh | sh
 ```
 
-Keep its local daemon running (macOS):
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/rhighs/tabsmith/main/install.ps1 | iex
+```
+
+Keep its local daemon running (macOS launchd, Linux systemd, or Windows logon task):
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 tabsmith service install
 ```
-
-On Linux, run `tabsmith daemon` under your user service manager.
 
 Then add the extension:
 
@@ -61,7 +66,7 @@ Install Tabsmith by following https://github.com/rhighs/tabsmith#install, tell m
 - **Uses your own browser.** Same profile, cookies, and sign-ins, driven through `chrome.debugger` with real mouse and key events.
 - **Stays out of your way.** Agents work in background tabs in one grey `Tabsmith` group per window. A click or a snapshot takes under 20 ms from shell to page and back, in background tabs too (Linux, Chromium 161).
 - **Runs agents side by side.** `--session <id>` keeps each agent to its own tabs, and tabs that a page opens stay with the agent that caused them.
-- **Handles several browsers.** One daemon keeps many browsers and profiles connected, each with its own name. Pick one with `--browser <name>`. Tested with Chromium, Brave, and Edge on Linux. Arc is not tested yet.
+- **Handles several browsers.** One daemon keeps many browsers and profiles connected, each with its own name. Pick one with `--browser <name>`. Works with Chrome, Brave, Edge, Vivaldi, Opera, and Dia (tab groups are optional when a browser does not support them).
 - **Reads pages compactly.** `snapshot` lists what can be clicked or filled, with short refs such as `e1`, through shadow DOM and same-origin frames. `--diff` prints only what changed.
 - **Shows you the agent.** A black frame marks the tab an agent is working in, and a pointer with its session name shows where it clicks and types. Agents never see either.
 - **Helps with debugging.** Console logs, network requests with bodies, annotated screenshots, and JavaScript dialogs that never block a command.

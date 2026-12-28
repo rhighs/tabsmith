@@ -48,14 +48,16 @@ Otherwise the call fails with a hint to reload the extension, and `status` and
 ## Security
 
 - The bridge binds `127.0.0.1` only.
-- The WebSocket upgrade requires the exact `chrome-extension://<id>` origin.
+- The WebSocket upgrade requires an allow-listed `chrome-extension://<id>` origin (`EXTENSION_ORIGINS`: the unpacked manifest-key ID plus fixed store IDs).
 - Each paired browser has its own random token, sent in the first message and
   compared in constant time with `timingSafeEqual`. Tokens are not shown in
   status or logs.
 - Unpairing a browser deletes its token, closes its socket, and fails its pending
   requests. The other browsers stay paired.
 - The owner record, token store, `eval --out`, and `copy --out` outputs are
-  written atomically with mode `0600`.
+  written atomically with mode `0600` on macOS and Linux. On Windows, keep
+  `TABSMITH_DATA_DIR` inside your user profile directory so NTFS user-folder
+  ACLs restrict access.
 - Password inputs are omitted from snapshots and refused by `copy`. Provider
   tokens, JWTs, URL auth parameters, and high-entropy secrets are redacted by
   default across snapshots, page text, eval output, dialogs, console logs, and

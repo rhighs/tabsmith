@@ -8,7 +8,13 @@ Install the latest release on macOS or Linux:
 curl -fsSL https://raw.githubusercontent.com/rhighs/tabsmith/main/install.sh | sh
 ```
 
-The installer downloads `tabsmith-<target>.tar.gz` and `checksums.txt`, verifies the SHA-256 digest, installs the binary to `~/.local/bin/tabsmith`, and copies the unpacked Chrome extension to `~/.local/share/tabsmith/extension`. Set `TABSMITH_VERSION=vX.Y.Z` to pin a specific tag, or `TABSMITH_INSTALL_DIR` and `TABSMITH_DATA_DIR` to override the destinations.
+Install the latest release on Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/rhighs/tabsmith/main/install.ps1 | iex
+```
+
+The installers download the platform archive and `checksums.txt`, verify the SHA-256 digest, install the binary to `~/.local/bin/tabsmith` (`%USERPROFILE%\.local\bin\tabsmith.exe` on Windows), and copy the unpacked extension to `~/.local/share/tabsmith/extension`. Set `TABSMITH_VERSION=vX.Y.Z` to pin a specific tag, or `TABSMITH_INSTALL_DIR` and `TABSMITH_DATA_DIR` to override the destinations.
 
 From source:
 
@@ -26,7 +32,7 @@ tabsmith update --check
 tabsmith update
 ```
 
-`update` downloads the latest release, verifies its SHA-256 digest, checks that the new binary starts and reports the expected version, and only then replaces the binary and the extension folder. It then restarts the launchd daemon and reloads the extension in every connected browser, so run it when no agent is working, or pass `--no-restart` and do both later. Where it cannot restart the daemon, such as on Linux, it prints the pid to stop.
+`update` downloads the latest release, verifies its SHA-256 digest, checks that the new binary starts and reports the expected version, and only then replaces the binary (renaming the running `.exe` aside first on Windows) and the extension folder. It then restarts the managed service and reloads the extension in every connected browser, so run it when no agent is working, or pass `--no-restart` and do both later. If the daemon is running outside `tabsmith service`, it prints the pid to stop.
 
 The command arrived in 0.5.0. On an older version, run the install command again.
 
@@ -34,7 +40,7 @@ A source checkout updates with `git pull && ./scripts/install.sh`. `tabsmith upd
 
 ## Keep the bridge running
 
-On macOS, run the local bridge daemon under launchd:
+Install and manage the local bridge daemon on macOS (launchd), Linux (systemd user service), or Windows (headless Task Scheduler logon task):
 
 ```bash
 tabsmith service install
@@ -44,9 +50,7 @@ tabsmith service stop
 tabsmith service uninstall
 ```
 
-The LaunchAgent runs `tabsmith daemon`, restarts automatically, and starts at login. Any `TABSMITH_*` environment variables set at install time are baked into the plist. Logs are written to `~/Library/Logs/tabsmith.{stdout,stderr}.log`.
-
-On Linux, run `tabsmith daemon` under your user service manager (such as systemd user units).
+Any `TABSMITH_*` environment variables set at install time are saved with the service. On macOS, logs go to `~/Library/Logs/tabsmith.{stdout,stderr}.log`. On Linux, view logs with `journalctl --user -u tabsmith.service`.
 
 ## Load the extension
 

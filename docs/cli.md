@@ -28,9 +28,9 @@ tabsmith close --tab "$T"
 | Command | Purpose |
 | --- | --- |
 | `daemon` | Run the local bridge daemon on `127.0.0.1:47389` |
-| `service [install\|start\|stop\|restart\|uninstall\|status]` | Manage the macOS launchd daemon |
-| `doctor` | Check binary freshness, launchd state, plist validity, daemon, and extension health, per browser when several are paired |
-| `update [--check] [--version X.Y.Z] [--force] [--no-restart]` | Install the latest release, or the one named by `--version`, then restart the launchd daemon and reload the extension in connected browsers. `--check` only looks. `--force` reinstalls, or replaces a source checkout |
+| `service [install\|start\|stop\|restart\|uninstall\|status]` | Manage the bridge daemon (macOS launchd, Linux systemd, or Windows logon task) |
+| `doctor` | Check binary freshness, service state, daemon, and extension health, per browser when several are paired |
+| `update [--check] [--version X.Y.Z] [--force] [--no-restart]` | Install the latest release, or the one named by `--version`, then restart the managed daemon and reload the extension in connected browsers. `--check` only looks. `--force` reinstalls, or replaces a source checkout |
 | `status` | Bridge and extension state, loaded vs on-disk version, recent activity, per browser when several are paired |
 | `pair [--name name]` | Generate a one-time pairing code and wait for that pairing. `--name` names the browser |
 | `browsers` | List every paired browser: name, connected or not, loaded version, and browser |
