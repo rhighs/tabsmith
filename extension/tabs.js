@@ -117,11 +117,23 @@ export async function getOwnershipSets(sessionId) {
   return { agent: new Set(agentTabs), owned, foreign: foreignTabIds(sessionId) }
 }
 
+const canQueryTabGroups = () => typeof chrome.tabGroups?.query === "function"
+
+export function supportsTabGroups() {
+  return (
+    canQueryTabGroups() &&
+    typeof chrome.tabGroups?.update === "function" &&
+    typeof chrome.tabs?.group === "function"
+  )
+}
+
 export async function listAgentTabs(attachedSet) {
   await ensureHydrated()
   const [allTabs, groups] = await Promise.all([
     chrome.tabs.query({}).catch(() => []),
-    chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => []),
+    canQueryTabGroups()
+      ? chrome.tabGroups.query({ title: GROUP_TITLE }).catch(() => [])
+      : Promise.resolve([]),
   ])
   const groupIds = new Set(groups.map((group) => group.id))
   const tabSession = new Map()
@@ -241,20 +253,27 @@ export async function resolveTab(tabId, sessionId) {
 }
 
 export function ensureGroup(windowId, tabId) {
+  if (!supportsTabGroups()) {
+    return Promise.resolve(null)
+  }
   return withGroupLock(windowId, async () => {
-    const groups = await chrome.tabGroups.query({ windowId })
-    const existing = groups.find((group) => group.title === GROUP_TITLE)
-    if (existing) {
-      await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id })
-      return existing.id
+    try {
+      const groups = await chrome.tabGroups.query({ windowId })
+      const existing = groups.find((group) => group.title === GROUP_TITLE)
+      if (existing) {
+        await chrome.tabs.group({ tabIds: [tabId], groupId: existing.id })
+        return existing.id
+      }
+      const groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } })
+      await chrome.tabGroups.update(groupId, {
+        title: GROUP_TITLE,
+        color: "grey",
+        collapsed: false,
+      })
+      return groupId
+    } catch {
+      return null
     }
-    const groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } })
-    await chrome.tabGroups.update(groupId, {
-      title: GROUP_TITLE,
-      color: "grey",
-      collapsed: false,
-    })
-    return groupId
   })
 }
 
@@ -444,6 +463,9 @@ export async function closeSessionTabs(sessionId) {
 export async function closeAllAgentTabs() {
   await ensureHydrated()
   const ids = new Set(agentTabs)
+  if (!canQueryTabGroups()) {
+    return removeTabIds([...ids])
+  }
   try {
     const groups = await chrome.tabGroups.query({ title: GROUP_TITLE })
     const groupIds = new Set(groups.map((group) => group.id))

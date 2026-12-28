@@ -11,12 +11,13 @@ import {
   packageVersion,
   RELEASE_FILES,
 } from "../scripts/release-prepare.ts"
+import { binaryName } from "../src/config.ts"
 
 describe("release build", () => {
   test("the binary ignores bunfig.toml and .env in the folder it runs from", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "tabsmith-build-"))
     try {
-      const bin = path.join(dir, "tabsmith")
+      const bin = path.join(dir, binaryName())
       const build = Bun.spawnSync(["bun", "run", "build", "--outfile", bin])
       expect(build.exitCode).toBe(0)
       writeFileSync(path.join(dir, "bunfig.toml"), 'preload = ["./planted.ts"]\n')

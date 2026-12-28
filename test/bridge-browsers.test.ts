@@ -583,7 +583,9 @@ describe("stored browsers", () => {
       other: 1,
       browsers: [{ name: "default", token, pairedAt: expect.any(Number) }],
     })
-    expect((await stat(storageFile)).mode & 0o777).toBe(0o600)
+    if (process.platform !== "win32") {
+      expect((await stat(storageFile)).mode & 0o777).toBe(0o600)
+    }
 
     const fake = await authenticate(port, token)
     expect((await fake.waitFor((msg) => msg.t === "auth-ok")).browser).toBe("default")

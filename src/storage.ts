@@ -29,11 +29,13 @@ const readStore = async (file: string): Promise<Store> => {
 
 const atomicWriteJson = async (file: string, data: Store): Promise<void> => {
   const dir = path.dirname(file)
-  await mkdir(dir, { recursive: true })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
   const temp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString("hex")}.tmp`)
   try {
     await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-    await bestEffort("tightening the state file permissions", () => chmod(temp, 0o600))
+    if (process.platform !== "win32") {
+      await bestEffort("tightening the state file permissions", () => chmod(temp, 0o600))
+    }
     await rename(temp, file)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined)

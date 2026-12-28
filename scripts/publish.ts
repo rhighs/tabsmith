@@ -12,6 +12,8 @@ const TARGETS = [
   ["darwin-x64", "bun-darwin-x64"],
   ["linux-x86_64", "bun-linux-x64"],
   ["linux-aarch64", "bun-linux-arm64"],
+  ["windows-x64", "bun-windows-x64"],
+  ["windows-arm64", "bun-windows-arm64"],
 ] as const
 
 const run = (cmd: string[], cwd: string): string => {
@@ -68,9 +70,11 @@ const build = async (
   const files: string[] = []
   const targetFiles: Record<string, string> = {}
   for (const [target, bunTarget] of TARGETS) {
+    const isWindows = target.startsWith("windows-")
+    const binName = isWindows ? "tabsmith.exe" : "tabsmith"
     const stage = path.join(out, `stage-${target}`)
     await mkdir(stage, { recursive: true })
-    const bin = path.join(stage, "tabsmith")
+    const bin = path.join(stage, binName)
     loud(["bun", "run", "build", `--target=${bunTarget}`, "--outfile", bin], src)
     if (target.startsWith("darwin-")) {
       run([...SIGN, bin], src)
@@ -81,21 +85,38 @@ const build = async (
     for (const item of ["extension", "README.md", "LICENSE"]) {
       await cp(path.join(src, item), path.join(stage, item), { recursive: true })
     }
-    const archive = `tabsmith-${target}.tar.gz`
-    run(
-      [
-        "tar",
-        "-czf",
-        path.join(out, archive),
-        "-C",
+    const archive = isWindows ? `tabsmith-${target}.zip` : `tabsmith-${target}.tar.gz`
+    if (isWindows) {
+      run(
+        [
+          "python3",
+          "-m",
+          "zipfile",
+          "-c",
+          path.join(out, archive),
+          binName,
+          "extension",
+          "README.md",
+          "LICENSE",
+        ],
         stage,
-        "tabsmith",
-        "extension",
-        "README.md",
-        "LICENSE",
-      ],
-      out,
-    )
+      )
+    } else {
+      run(
+        [
+          "tar",
+          "-czf",
+          path.join(out, archive),
+          "-C",
+          stage,
+          binName,
+          "extension",
+          "README.md",
+          "LICENSE",
+        ],
+        out,
+      )
+    }
     files.push(archive)
     targetFiles[target] = archive
   }

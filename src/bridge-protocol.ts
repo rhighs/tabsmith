@@ -28,6 +28,9 @@ export const BROWSER_LABELS: ReadonlySet<string> = new Set([
   "chrome",
   "brave",
   "edge",
+  "vivaldi",
+  "opera",
+  "dia",
   "arc",
   "chromium",
 ])

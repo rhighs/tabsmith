@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs"
 import { Effect } from "effect"
 import { bestEffort } from "./best-effort.ts"
 import { asPromiseChannel, createBrowserChannel, type ManagedBrowserChannel } from "./channel.ts"
-import { bridgePort, EXTENSION_ORIGIN, stateFile, storageFile } from "./config.ts"
+import { bridgePort, EXTENSION_ORIGINS, stateFile, storageFile } from "./config.ts"
 import { createFileStorage } from "./storage.ts"
 
 const BROWSERS_KEY = "browsers"
@@ -22,7 +23,7 @@ export const createBridgeChannel = async (
     await Effect.runPromise(
       createBrowserChannel({
         port: bridgePort(),
-        extensionOrigin: EXTENSION_ORIGIN,
+        extensionOrigins: EXTENSION_ORIGINS,
         stateFile: stateFile(),
         proxyOnly: options.proxyOnly === true,
         location: process.cwd(),
@@ -42,7 +43,29 @@ export const createBridgeChannel = async (
   )
 }
 
-export async function startDaemon(): Promise<void> {
+export const applyDaemonEnvFile = (file: string): void => {
+  const raw = readFileSync(file, "utf8")
+  const parsed: unknown = JSON.parse(raw)
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (
+      key.startsWith("TABSMITH_") &&
+      typeof value === "string" &&
+      process.env[key] === undefined
+    ) {
+      process.env[key] = value
+    }
+  }
+}
+
+export async function startDaemon(
+  options: { readonly envFile?: string | undefined } = {},
+): Promise<void> {
+  if (options.envFile !== undefined) {
+    applyDaemonEnvFile(options.envFile)
+  }
   const channel = await createBridgeChannel({ proxyOnly: false, verbose: true })
   if (channel.mode !== "owner") {
     const current = await channel.status()

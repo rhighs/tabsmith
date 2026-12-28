@@ -15,9 +15,18 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { VERSION } from "../src/config.ts"
+import { binaryName, VERSION } from "../src/config.ts"
 import { plist, servicePlan, serviceRuns } from "../src/service.ts"
-import { currentInstall, isNewer, parseManifest, releaseTarget } from "../src/update.ts"
+import { systemdUnit, writeSystemdUnit } from "../src/service-linux.ts"
+import { windowsTaskXml, writeWindowsTaskXml } from "../src/service-windows.ts"
+import {
+  currentInstall,
+  installRelease,
+  isNewer,
+  parseManifest,
+  releaseTarget,
+  replaceBinary,
+} from "../src/update.ts"
 import { A, authenticate, cleanups, runCleanups, spawnCli, startDaemon } from "./cli-harness.ts"
 
 afterEach(runCleanups)
@@ -34,6 +43,13 @@ const tempDir = (): string => {
 
 const writeProgram = (file: string, output: string) => {
   mkdirSync(path.dirname(file), { recursive: true })
+  if (process.platform === "win32") {
+    const src = `${file}.ts`
+    writeFileSync(src, `console.log(${JSON.stringify(output)})\n`)
+    Bun.spawnSync(["bun", "build", "--compile", src, "--outfile", file])
+    rmSync(src, { force: true })
+    return
+  }
   writeFileSync(file, `#!/bin/sh\necho ${output}\n`)
   chmodSync(file, 0o755)
 }
@@ -44,14 +60,25 @@ const writeExtension = (dir: string, version: string) => {
 }
 
 const serveRelease = (
-  options: { readonly version?: string; readonly reports?: string; readonly sha256?: string } = {},
+  options: {
+    readonly version?: string
+    readonly reports?: string
+    readonly sha256?: string
+    readonly zip?: boolean
+  } = {},
 ): string => {
   const { version = NEXT } = options
+  const useZip = options.zip ?? process.platform === "win32"
+  const binFile = binaryName()
   const dir = tempDir()
-  writeProgram(path.join(dir, "tabsmith"), options.reports ?? version)
+  writeProgram(path.join(dir, binFile), options.reports ?? version)
   writeExtension(path.join(dir, "extension"), version)
-  const file = `tabsmith-${TARGET}.tar.gz`
-  Bun.spawnSync(["tar", "-czf", file, "tabsmith", "extension"], { cwd: dir })
+  const file = useZip ? `tabsmith-${TARGET}.zip` : `tabsmith-${TARGET}.tar.gz`
+  if (useZip) {
+    Bun.spawnSync(["python3", "-m", "zipfile", "-c", file, binFile, "extension"], { cwd: dir })
+  } else {
+    Bun.spawnSync(["tar", "-czf", file, binFile, "extension"], { cwd: dir })
+  }
   const archive = readFileSync(path.join(dir, file))
   const sha256 = options.sha256 ?? createHash("sha256").update(archive).digest("hex")
   const server = Bun.serve({
@@ -72,16 +99,22 @@ const serveRelease = (
 }
 
 const sandbox = (mirror: string) => {
+  const binFile = binaryName()
   const home = tempDir()
   const checkout = path.join(home, "checkout")
-  writeProgram(path.join(checkout, "dist", "tabsmith"), "checkout")
+  writeProgram(path.join(checkout, "dist", binFile), "checkout")
   writeExtension(path.join(checkout, "extension"), "0.0.1")
-  const binary = path.join(home, "bin", "tabsmith")
+  const binary = path.join(home, "bin", binFile)
   const extension = path.join(home, "data", "extension")
   mkdirSync(path.dirname(binary))
   mkdirSync(path.dirname(extension))
-  symlinkSync(path.join(checkout, "dist", "tabsmith"), binary)
-  symlinkSync(path.join(checkout, "extension"), extension)
+  if (process.platform === "win32") {
+    writeProgram(binary, "checkout")
+    writeExtension(extension, "0.0.1")
+  } else {
+    symlinkSync(path.join(checkout, "dist", binFile), binary)
+    symlinkSync(path.join(checkout, "extension"), extension)
+  }
   const env = {
     PATH: process.env.PATH ?? "",
     HOME: home,
@@ -100,8 +133,9 @@ const sandbox = (mirror: string) => {
     return { out, err, code }
   }
   const isUntouched = () =>
-    lstatSync(binary).isSymbolicLink() &&
-    lstatSync(extension).isSymbolicLink() &&
+    (process.platform === "win32"
+      ? lstatSync(binary).isFile() && lstatSync(extension).isDirectory()
+      : lstatSync(binary).isSymbolicLink() && lstatSync(extension).isSymbolicLink()) &&
     readdirSync(path.dirname(binary)).length === 1 &&
     readdirSync(path.dirname(extension)).length === 1
   return { home, checkout, binary, extension, env, run, isUntouched }
@@ -151,8 +185,8 @@ describe("tabsmith update", () => {
     expect(lstatSync(box.extension).isDirectory()).toBe(true)
     expect(extensionVersion(box.extension)).toBe(NEXT)
     expect(extensionVersion(path.join(box.checkout, "extension"))).toBe("0.0.1")
-    expect(existsSync(path.join(box.checkout, "dist", "tabsmith"))).toBe(true)
-    expect(readdirSync(path.dirname(box.binary))).toEqual(["tabsmith"])
+    expect(existsSync(path.join(box.checkout, "dist", binaryName()))).toBe(true)
+    expect(readdirSync(path.dirname(box.binary))).toEqual([binaryName()])
     expect(readdirSync(path.dirname(box.extension))).toEqual(["extension"])
   })
 
@@ -226,7 +260,51 @@ describe("update helpers", () => {
     expect(releaseTarget("darwin", "x64", true)).toBe("darwin-arm64")
     expect(releaseTarget("linux", "x64", false)).toBe("linux-x86_64")
     expect(releaseTarget("linux", "arm64", false)).toBe("linux-aarch64")
-    expect(() => releaseTarget("win32", "x64", false)).toThrow("no tabsmith release for win32")
+    expect(releaseTarget("win32", "x64", false)).toBe("windows-x64")
+    expect(releaseTarget("win32", "arm64", false)).toBe("windows-arm64")
+    expect(() => releaseTarget("freebsd", "x64", false)).toThrow("no tabsmith release for freebsd")
+  })
+
+  test("replaceBinary renames old Windows binary aside, cleans stale backups, and rolls back on failure", async () => {
+    const dir = tempDir()
+    const target = path.join(dir, "tabsmith.exe")
+    const source = path.join(dir, "tabsmith-new.exe")
+    const stale = path.join(dir, "tabsmith.exe.deadbeef.old")
+    writeFileSync(target, "old-binary")
+    writeFileSync(source, "new-binary")
+    writeFileSync(stale, "stale-binary")
+
+    await replaceBinary(source, target, "win32")
+    expect(readFileSync(target, "utf8")).toBe("new-binary")
+    expect(existsSync(stale)).toBe(false)
+    expect(readdirSync(dir)).toEqual(["tabsmith.exe"])
+
+    await expect(replaceBinary(path.join(dir, "missing.exe"), target, "win32")).rejects.toThrow()
+    expect(readFileSync(target, "utf8")).toBe("new-binary")
+  })
+
+  test("installRelease unpacks zip archives as well as tarballs", async () => {
+    const mirror = serveRelease({ zip: true })
+    const manifest: {
+      readonly version: string
+      readonly assets: Record<string, { readonly file: string; readonly sha256: string }>
+    } = await (await fetch(`${mirror}/latest.json`)).json()
+    const asset = manifest.assets[TARGET]
+    if (!asset) {
+      throw new Error(`missing asset for ${TARGET}`)
+    }
+    const dir = tempDir()
+    const install = {
+      checkout: undefined,
+      binary: path.join(dir, "bin", binaryName()),
+      extension: path.join(dir, "data", "extension"),
+    }
+    await installRelease(
+      { version: manifest.version, url: `${mirror}/${asset.file}`, sha256: asset.sha256 },
+      install,
+    )
+    expect(extensionVersion(install.extension)).toBe(NEXT)
+    expect(Bun.spawnSync([install.binary, "--version"]).stdout.toString().trim()).toBe(NEXT)
   })
 
   test("orders versions by SemVer", () => {
@@ -248,31 +326,63 @@ describe("update helpers", () => {
   })
 
   test("tells a release install from a source checkout", () => {
-    const { binary, checkout, home } = sandbox("")
-    const released = path.join(home, "opt", "tabsmith")
+    const { checkout, home } = sandbox("")
+    const released = path.join(home, "opt", binaryName())
     writeProgram(released, NEXT)
-    const link = path.join(home, "link")
-    symlinkSync(released, link)
-    expect(currentInstall(link, "/$bunfs/root")).toMatchObject({
-      checkout: undefined,
-      binary: released,
-    })
+    if (process.platform === "win32") {
+      expect(currentInstall(released, "/$bunfs/root")).toMatchObject({
+        checkout: undefined,
+        binary: released,
+      })
+    } else {
+      const link = path.join(home, "link")
+      symlinkSync(released, link)
+      expect(currentInstall(link, "/$bunfs/root")).toMatchObject({
+        checkout: undefined,
+        binary: released,
+      })
+    }
     mkdirSync(path.join(checkout, "src"))
     writeFileSync(path.join(checkout, "src", "cli.ts"), "")
-    expect(currentInstall(binary, "/$bunfs/root").checkout).toBe(checkout)
+    expect(currentInstall(path.join(checkout, "dist", binaryName()), "/$bunfs/root").checkout).toBe(
+      checkout,
+    )
   })
 
-  test("only claims a launchd service that runs the updated binary", () => {
+  test("only claims a managed service that runs the updated binary", () => {
     const { binary, checkout, home } = sandbox("")
-    const other = path.join(home, "other", "tabsmith")
+    const other = path.join(home, "other", binaryName())
     writeProgram(other, NEXT)
-    const plan = {
-      ...servicePlan({ program: [binary, "daemon"], environment: {} }),
+    const launchdPlan = {
+      ...servicePlan({ backend: "launchd", program: [binary, "daemon"], environment: {} }),
       plistPath: path.join(home, "service.plist"),
     }
-    expect(serviceRuns(plan, binary)).toBe(false)
-    writeFileSync(plan.plistPath, plist(plan))
-    expect(serviceRuns(plan, path.join(checkout, "dist", "tabsmith"))).toBe(true)
-    expect(serviceRuns(plan, other)).toBe(false)
+    expect(serviceRuns(launchdPlan, binary)).toBe(false)
+    writeFileSync(launchdPlan.plistPath, plist(launchdPlan))
+    expect(serviceRuns(launchdPlan, binary)).toBe(true)
+    if (process.platform !== "win32") {
+      expect(serviceRuns(launchdPlan, path.join(checkout, "dist", binaryName()))).toBe(true)
+    }
+    expect(serviceRuns(launchdPlan, other)).toBe(false)
+
+    const systemdPath = path.join(home, "tabsmith.service")
+    const systemdPlan = {
+      ...servicePlan({ backend: "systemd", program: [binary, "daemon"], environment: {} }),
+      configPath: systemdPath,
+    }
+    expect(serviceRuns(systemdPlan, binary)).toBe(false)
+    writeSystemdUnit(systemdPath, systemdUnit(systemdPlan))
+    expect(serviceRuns(systemdPlan, binary)).toBe(true)
+    expect(serviceRuns(systemdPlan, other)).toBe(false)
+
+    const winXmlPath = path.join(home, "tabsmith-task.xml")
+    const winPlan = {
+      ...servicePlan({ backend: "windows", program: [binary, "daemon"], environment: {} }),
+      configPath: winXmlPath,
+    }
+    expect(serviceRuns(winPlan, binary)).toBe(false)
+    writeWindowsTaskXml(winXmlPath, windowsTaskXml({ program: winPlan.program, userId: "PC\\u" }))
+    expect(serviceRuns(winPlan, binary)).toBe(true)
+    expect(serviceRuns(winPlan, other)).toBe(false)
   })
 })

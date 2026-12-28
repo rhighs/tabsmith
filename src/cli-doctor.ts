@@ -15,6 +15,7 @@ import {
   unknownBrowser,
 } from "./cli-commands.ts"
 import {
+  binaryName,
   diskExtensionVersion,
   extensionPath,
   stateFile,
@@ -22,7 +23,7 @@ import {
   uploadAllowlist,
   VERSION,
 } from "./config.ts"
-import { readStatus, servicePlan } from "./service.ts"
+import { isServiceSupported, readStatus, servicePlan } from "./service.ts"
 
 export type CheckItem = {
   readonly name: string
@@ -116,7 +117,7 @@ export const runDoctor = async (flags: ParsedArgs["flags"]): Promise<number> => 
   const browser = browserFromFlags(flags)
   const checks: CheckItem[] = []
   const repoRoot = path.resolve(import.meta.dir, "..")
-  const distBin = path.join(repoRoot, "dist", "tabsmith")
+  const distBin = path.join(repoRoot, "dist", binaryName())
   if (existsSync(distBin)) {
     const binMs = statSync(distBin).mtimeMs
     const srcMs = newestSrcMtime(repoRoot)
@@ -125,22 +126,28 @@ export const runDoctor = async (flags: ParsedArgs["flags"]): Promise<number> => 
       name: "binary",
       ok: !staleBin,
       detail: staleBin
-        ? `dist/tabsmith is older than src/ files; rebuild with ./scripts/install.sh`
-        : `dist/tabsmith is up to date (v${VERSION})`,
+        ? `dist/${binaryName()} is older than src/ files; rebuild with ./scripts/install.sh`
+        : `dist/${binaryName()} is up to date (v${VERSION})`,
     })
   }
 
-  if (process.platform === "darwin") {
+  if (isServiceSupported()) {
     const plan = servicePlan()
     const svc = readStatus(plan)
+    const checkName =
+      plan.backend === "launchd"
+        ? "launchd"
+        : plan.backend === "systemd"
+          ? "systemd"
+          : "task-scheduler"
     checks.push({
-      name: "launchd",
+      name: checkName,
       ok: svc.loaded && svc.state === "running",
       detail: svc.loaded
         ? `${plan.label} is ${svc.state}${svc.pid ? ` (pid ${svc.pid})` : ""}`
         : `${plan.label} is not loaded; run tabsmith service install`,
     })
-    if (existsSync(plan.plistPath)) {
+    if (plan.backend === "launchd" && existsSync(plan.plistPath)) {
       const lint = Bun.spawnSync(["/usr/bin/plutil", "-lint", plan.plistPath], {
         stdout: "pipe",
         stderr: "pipe",
@@ -174,7 +181,7 @@ export const runDoctor = async (flags: ParsedArgs["flags"]): Promise<number> => 
   checks.push({
     name: "state",
     ok: true,
-    detail: `owner=${stateFile()}, token=${storageFile()}, uploads=${uploadAllowlist().join(":")}`,
+    detail: `owner=${stateFile()}, token=${storageFile()}, uploads=${uploadAllowlist().join(path.delimiter)}`,
   })
 
   const ok = checks.every((item) => item.ok)

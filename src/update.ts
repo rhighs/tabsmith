@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, realpathSync } from "node:fs"
-import { cp, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
+import { chmod, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { APP_ID, binaryPath, dataDir, VERSION } from "./config.ts"
+import { APP_ID, binaryName, binaryPath, dataDir, VERSION } from "./config.ts"
 
 const RELEASES_URL = "https://github.com/rhighs/tabsmith/releases"
 
@@ -23,6 +23,8 @@ const TARGETS: Readonly<Record<string, string>> = {
   "darwin/x64": "darwin-x64",
   "linux/x64": "linux-x86_64",
   "linux/arm64": "linux-aarch64",
+  "win32/x64": "windows-x64",
+  "win32/arm64": "windows-arm64",
 }
 
 export type Install = {
@@ -142,6 +144,72 @@ const run = (cmd: string[]): string => {
   return res.stdout.toString().trim()
 }
 
+const extractArchive = (archivePath: string, destDir: string, archiveUrl: string): void => {
+  const isZip = new URL(archiveUrl).pathname.toLowerCase().endsWith(".zip")
+  if (!isZip) {
+    run(["tar", "-xzf", archivePath, "-C", destDir])
+    return
+  }
+  if (process.platform === "win32") {
+    const tarRes = Bun.spawnSync(["tar", "-xf", archivePath, "-C", destDir], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    if (tarRes.exitCode === 0) {
+      return
+    }
+    const escapedSrc = archivePath.replaceAll("'", "''")
+    const escapedDest = destDir.replaceAll("'", "''")
+    run([
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `Expand-Archive -LiteralPath '${escapedSrc}' -DestinationPath '${escapedDest}' -Force`,
+    ])
+    return
+  }
+  run(["python3", "-m", "zipfile", "-e", archivePath, destDir])
+}
+
+const cleanupStaleBackups = async (target: string): Promise<void> => {
+  const dir = path.dirname(target)
+  const prefix = `${path.basename(target)}.`
+  const entries = await readdir(dir).catch(() => [])
+  await Promise.all(
+    entries
+      .filter((entry) => entry.startsWith(prefix) && entry.endsWith(".old"))
+      .map((entry) => rm(path.join(dir, entry), { force: true }).catch(() => undefined)),
+  )
+}
+
+export const replaceBinary = async (
+  source: string,
+  target: string,
+  platform: string = process.platform,
+): Promise<void> => {
+  if (platform !== "win32") {
+    await rename(source, target)
+    return
+  }
+  await cleanupStaleBackups(target)
+  const exists = lstatSync(target, { throwIfNoEntry: false }) !== undefined
+  if (!exists) {
+    await rename(source, target)
+    return
+  }
+  const backup = `${target}.${randomBytes(4).toString("hex")}.old`
+  await rename(target, backup)
+  try {
+    await rename(source, target)
+  } catch (error) {
+    await rename(backup, target).catch(() => undefined)
+    throw error
+  }
+  await rm(backup, { force: true }).catch(() => undefined)
+}
+
 export const installRelease = async (release: Release, install: Install): Promise<void> => {
   const archive = await download(release.url, ARCHIVE_TIMEOUT_MS)
   const actual = createHash("sha256").update(archive).digest("hex")
@@ -157,10 +225,14 @@ export const installRelease = async (release: Release, install: Install): Promis
   const binStage = await mkdtemp(path.join(binDir, `.${APP_ID}-update-`))
   const extensionStage = await mkdtemp(path.join(extensionParent, ".extension-update-"))
   try {
-    const file = path.join(binStage, "release.tar.gz")
+    const ext = new URL(release.url).pathname.toLowerCase().endsWith(".zip") ? "zip" : "tar.gz"
+    const file = path.join(binStage, `release.${ext}`)
     await writeFile(file, archive)
-    run(["tar", "-xzf", file, "-C", binStage])
-    const binary = path.join(binStage, APP_ID)
+    extractArchive(file, binStage, release.url)
+    const binary = path.join(binStage, binaryName())
+    if (ext === "zip" && process.platform !== "win32") {
+      await chmod(binary, 0o755)
+    }
     const reported = run([binary, "--version"])
     if (reported !== release.version) {
       throw new Error(
@@ -169,11 +241,20 @@ export const installRelease = async (release: Release, install: Install): Promis
     }
     const extension = path.join(extensionStage, "new")
     await cp(path.join(binStage, "extension"), extension, { recursive: true })
-    await rename(binary, install.binary)
-    if (lstatSync(install.extension, { throwIfNoEntry: false }) !== undefined) {
-      await rename(install.extension, path.join(extensionStage, "old"))
+    await replaceBinary(binary, install.binary)
+    const oldExtension = path.join(extensionStage, "old")
+    const hadExtension = lstatSync(install.extension, { throwIfNoEntry: false }) !== undefined
+    if (hadExtension) {
+      await rename(install.extension, oldExtension)
     }
-    await rename(extension, install.extension)
+    try {
+      await rename(extension, install.extension)
+    } catch (error) {
+      if (hadExtension) {
+        await rename(oldExtension, install.extension).catch(() => undefined)
+      }
+      throw error
+    }
   } finally {
     await rm(binStage, { recursive: true, force: true })
     await rm(extensionStage, { recursive: true, force: true })

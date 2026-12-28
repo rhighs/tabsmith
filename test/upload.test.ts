@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { PromiseBrowserChannel } from "../src/channel.ts"
 import * as browser from "../src/tools.ts"
-import { validateUploadFiles } from "../src/upload.ts"
+import { isInsideRoot, validateUploadFiles } from "../src/upload.ts"
 
 const dirs: string[] = []
 
@@ -42,7 +42,16 @@ describe("upload allowlist and key tool", () => {
     const escapeLink = path.join(allowedDir, "escape.txt")
     await writeFile(goodFile, "png-bytes")
     await writeFile(badFile, "outside-secret")
-    await symlink(badFile, escapeLink)
+    let symlinkCreated = false
+    try {
+      await symlink(badFile, escapeLink)
+      symlinkCreated = true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (process.platform !== "win32" || code !== "EPERM") {
+        throw error
+      }
+    }
 
     const validated = await validateUploadFiles([goodFile], [allowedDir])
     expect(validated).toHaveLength(1)
@@ -51,9 +60,31 @@ describe("upload allowlist and key tool", () => {
     await expect(validateUploadFiles([badFile], [allowedDir])).rejects.toThrow(
       "outside allow-listed directories",
     )
-    await expect(validateUploadFiles([escapeLink], [allowedDir])).rejects.toThrow(
-      "outside allow-listed directories",
+    await expect(
+      validateUploadFiles(
+        [path.join(allowedDir, "..", path.basename(outsideDir), "secret.txt")],
+        [allowedDir],
+      ),
+    ).rejects.toThrow("outside allow-listed directories")
+    if (symlinkCreated) {
+      await expect(validateUploadFiles([escapeLink], [allowedDir])).rejects.toThrow(
+        "outside allow-listed directories",
+      )
+    }
+  })
+
+  test("matches allow-listed roots case-insensitively on Windows paths without sibling bleed", () => {
+    const win = { sep: "\\", caseInsensitive: true }
+    expect(isInsideRoot("c:\\Users\\Rob\\Downloads\\a.png", "C:\\users\\rob\\downloads", win)).toBe(
+      true,
     )
+    expect(isInsideRoot("C:\\a.png", "C:\\", win)).toBe(true)
+    expect(
+      isInsideRoot("C:\\Users\\Rob\\Downloads2\\a.png", "C:\\Users\\Rob\\Downloads", win),
+    ).toBe(false)
+    expect(
+      isInsideRoot("/tmp/allowed2/a.png", "/tmp/allowed", { sep: "/", caseInsensitive: false }),
+    ).toBe(false)
   })
 
   test("browser.upload validates files via TABSMITH_UPLOAD_DIRS before dispatching", async () => {

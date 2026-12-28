@@ -37,7 +37,8 @@ export type PairingCode = {
 
 export interface BridgeOptions {
   readonly port: number
-  readonly extensionOrigin: string
+  readonly extensionOrigin?: string
+  readonly extensionOrigins?: readonly string[] | ReadonlySet<string>
   readonly token?: string
   readonly browsers?: unknown
   readonly onBrowsers?: (browsers: readonly BrowserRecord[]) => void | Promise<void>
@@ -105,6 +106,10 @@ export function createBridge(options: BridgeOptions): Bridge {
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS
   const log = options.log ?? (() => {})
   const resolveDiskVersion = (): string => options.diskVersion ?? diskExtensionVersion()
+  const allowedOrigins = new Set<string>([
+    ...(options.extensionOrigin === undefined ? [] : [options.extensionOrigin]),
+    ...(options.extensionOrigins ?? []),
+  ])
 
   let server: Bun.Server<SocketData> | undefined
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -470,7 +475,7 @@ export function createBridge(options: BridgeOptions): Bridge {
               return new Response("not found", { status: 404 })
             }
             const origin = request.headers.get("origin") ?? ""
-            if (origin !== options.extensionOrigin) {
+            if (!allowedOrigins.has(origin)) {
               return new Response("forbidden", { status: 403 })
             }
             if (

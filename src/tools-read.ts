@@ -252,7 +252,9 @@ export const evalCode = async (
       const target = path.resolve(input.out.trim())
       await mkdir(path.dirname(target), { recursive: true })
       await writeFile(target, textValue, { mode: 0o600 })
-      await bestEffort("tightening eval output file permissions", () => chmod(target, 0o600))
+      if (process.platform !== "win32") {
+        await bestEffort("tightening eval output file permissions", () => chmod(target, 0o600))
+      }
       const bytes = Buffer.byteLength(textValue, "utf8")
       return ok(
         `Evaluated on tab [${raw.tabId ?? "?"}] (${raw.type ?? "unknown"}), wrote ${bytes} byte(s) to ${target} (mode 0600)`,

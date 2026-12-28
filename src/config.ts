@@ -11,7 +11,19 @@ export const DEFAULT_PORT = 47389
 
 export const EXTENSION_ID = "moobnapcoklddmjmhbgpmpibpmjfimdd"
 
+export const STORE_EXTENSION_IDS: readonly string[] = []
+
+export const EXTENSION_IDS: readonly string[] = [EXTENSION_ID, ...STORE_EXTENSION_IDS]
+
 export const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`
+
+export const EXTENSION_ORIGINS: ReadonlySet<string> = new Set(
+  EXTENSION_IDS.map((id) => `chrome-extension://${id}`),
+)
+
+export function binaryName(platform: string = process.platform): string {
+  return platform === "win32" ? `${APP_ID}.exe` : APP_ID
+}
 
 export function bridgePort(): number {
   const raw = process.env.TABSMITH_PORT
@@ -40,9 +52,9 @@ export function dataDir(): string {
   return path.join(os.homedir(), ".local", "share", APP_ID)
 }
 
-export function binaryPath(): string {
+export function binaryPath(platform: string = process.platform): string {
   const dir = process.env.TABSMITH_INSTALL_DIR?.trim() || path.join(os.homedir(), ".local", "bin")
-  return path.join(dir, APP_ID)
+  return path.join(dir, binaryName(platform))
 }
 
 export function stateFile(): string {

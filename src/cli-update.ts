@@ -3,7 +3,7 @@ import type { ChannelStatus } from "./channel.ts"
 import { type ParsedArgs, stringFlag } from "./cli-args.ts"
 import { failWith, isBrowserConnected, openChannel, reloadBrowser } from "./cli-commands.ts"
 import { VERSION } from "./config.ts"
-import { readStatus, restart, servicePlan, serviceRuns } from "./service.ts"
+import { isServiceSupported, readStatus, restart, servicePlan, serviceRuns } from "./service.ts"
 import { currentInstall, findRelease, type Install, installRelease, isNewer } from "./update.ts"
 
 const RECONNECT_TIMEOUT_MS = 20_000
@@ -46,7 +46,7 @@ type Applied = {
 const applyUpdate = async (install: Install, before: ChannelStatus): Promise<Applied> => {
   const plan = servicePlan()
   const managed =
-    process.platform === "darwin" && serviceRuns(plan, install.binary) && readStatus(plan).loaded
+    isServiceSupported() && serviceRuns(plan, install.binary) && readStatus(plan).loaded
   const warnings: string[] = []
   if (managed) {
     const result = await restart(plan)

@@ -60,7 +60,7 @@ const run = async (): Promise<number> => {
 
   switch (command) {
     case "daemon":
-      await startDaemon()
+      await startDaemon({ envFile: stringFlag(flags, "env-file") })
       return 0
     case "doctor":
       return runDoctor(flags)

@@ -232,14 +232,22 @@ export const tabs = async (
 
 export const group = async (state: ToolState, tabId: number | undefined): Promise<ToolResult> => {
   try {
-    const result = await state.channel.request<{ tabId?: number; groupId?: number }>("tabs.group", {
-      tabId,
-      ...sessionField(state),
-    })
-    return ok(
-      `Tab [${result.tabId ?? "?"}] is now in the Tabsmith group (${result.groupId ?? "?"})`,
-      { result },
+    const result = await state.channel.request<{ tabId?: number; groupId?: number | null }>(
+      "tabs.group",
+      {
+        tabId,
+        ...sessionField(state),
+      },
     )
+    if (result.groupId === null || result.groupId === undefined) {
+      return ok(
+        `Tab [${result.tabId ?? "?"}] was not grouped (tab groups are not supported by this browser)`,
+        { result },
+      )
+    }
+    return ok(`Tab [${result.tabId ?? "?"}] is now in the Tabsmith group (${result.groupId})`, {
+      result,
+    })
   } catch (error) {
     return fail(`Cannot group the tab: ${describe(error)}`, error)
   }
@@ -587,7 +595,9 @@ export const copy = async (
     const target = path.resolve(trimmed)
     await mkdir(path.dirname(target), { recursive: true })
     await writeFile(target, fetched.value, { mode: 0o600 })
-    await bestEffort("tightening copied secret file permissions", () => chmod(target, 0o600))
+    if (process.platform !== "win32") {
+      await bestEffort("tightening copied secret file permissions", () => chmod(target, 0o600))
+    }
     const bytes = Buffer.byteLength(fetched.value, "utf8")
     const length = fetched.value.length
     return ok(

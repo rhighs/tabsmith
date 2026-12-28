@@ -50,11 +50,13 @@ export async function readOwnerRecord(file: string): Promise<OwnerRecord | undef
 
 export async function writeOwnerRecord(file: string, record: OwnerRecord): Promise<void> {
   const dir = path.dirname(file)
-  await mkdir(dir, { recursive: true })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
   const temp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString("hex")}.tmp`)
   try {
     await writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
-    await bestEffort("tightening owner record permissions", () => chmod(temp, 0o600))
+    if (process.platform !== "win32") {
+      await bestEffort("tightening owner record permissions", () => chmod(temp, 0o600))
+    }
     await rename(temp, file)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined)

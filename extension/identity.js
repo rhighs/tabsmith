@@ -1,8 +1,18 @@
-const LABEL_BY_BRAND = [
+const SPECIFIC_BRANDS = [
   ["Brave", "brave"],
   ["Microsoft Edge", "edge"],
+  ["Vivaldi", "vivaldi"],
+  ["Opera", "opera"],
+  ["Opera GX", "opera"],
+  ["Dia", "dia"],
   ["Arc", "arc"],
-  ["Google Chrome", "chrome"],
+]
+
+const USER_AGENT_LABELS = [
+  [/\bVivaldi\//i, "vivaldi"],
+  [/\bOPR\//i, "opera"],
+  [/\bDia\//i, "dia"],
+  [/\bEdg\//i, "edge"],
 ]
 
 let lastRead = Promise.resolve()
@@ -27,7 +37,18 @@ export function browserLabel(nav = navigator) {
   if (nav.brave) {
     return "brave"
   }
-  const brands = new Set(nav.userAgentData?.brands.map(({ brand }) => brand))
-  const known = LABEL_BY_BRAND.find(([brand]) => brands.has(brand))
-  return known ? known[1] : "chromium"
+  const brands = new Set(nav.userAgentData?.brands?.map(({ brand }) => brand))
+  const specific = SPECIFIC_BRANDS.find(([brand]) => brands.has(brand))
+  if (specific) {
+    return specific[1]
+  }
+  const ua = typeof nav.userAgent === "string" ? nav.userAgent : ""
+  const fromUa = USER_AGENT_LABELS.find(([pattern]) => pattern.test(ua))
+  if (fromUa) {
+    return fromUa[1]
+  }
+  if (brands.has("Google Chrome")) {
+    return "chrome"
+  }
+  return "chromium"
 }

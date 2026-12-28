@@ -15,12 +15,20 @@ const resolveRoots = async (roots: readonly string[]): Promise<string[]> => {
   return resolved
 }
 
-const isInsideRoot = (candidate: string, root: string): boolean => {
-  if (candidate === root) {
+export const isInsideRoot = (
+  candidate: string,
+  root: string,
+  options: { readonly sep?: string; readonly caseInsensitive?: boolean } = {},
+): boolean => {
+  const sep = options.sep ?? path.sep
+  const caseInsensitive = options.caseInsensitive ?? process.platform === "win32"
+  const normCandidate = caseInsensitive ? candidate.toLowerCase() : candidate
+  const normRoot = caseInsensitive ? root.toLowerCase() : root
+  if (normCandidate === normRoot) {
     return true
   }
-  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`
-  return candidate.startsWith(prefix)
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`
+  return normCandidate.startsWith(prefix)
 }
 
 export async function validateUploadFiles(

@@ -160,6 +160,34 @@ describe("bridge", () => {
     await expect(connect(bridge.port, "https://evil.example")).rejects.toThrow()
   })
 
+  test("accepts a fixed list of store extension origins and rejects others", async () => {
+    const cwsOrigin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const edgeOrigin = "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    const bridge = createBridge({
+      port: 0,
+      extensionOrigins: [ORIGIN, cwsOrigin, edgeOrigin],
+      token: "t",
+    })
+    bridges.push(bridge)
+    await bridge.start()
+
+    for (const allowed of [ORIGIN, cwsOrigin, edgeOrigin]) {
+      const fake = await connect(bridge.port, allowed)
+      fake.send({ t: "auth", token: "t" })
+      await fake.waitFor((message) => message.t === "auth-ok")
+      fake.socket.close()
+    }
+    await expect(
+      connect(bridge.port, "chrome-extension://cccccccccccccccccccccccccccccccc"),
+    ).rejects.toThrow()
+    await expect(connect(bridge.port, "https://evil.example")).rejects.toThrow()
+
+    const closedBridge = createBridge({ port: 0, token: "t" })
+    bridges.push(closedBridge)
+    await closedBridge.start()
+    await expect(connect(closedBridge.port, ORIGIN)).rejects.toThrow()
+  })
+
   test("rejects a wrong token", async () => {
     const bridge = await start({ token: "correct" })
     const fake = await connect(bridge.port)

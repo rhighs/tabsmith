@@ -113,7 +113,9 @@ describe("secret redaction and copy", () => {
     expect(JSON.stringify(result)).not.toContain(secret)
     expect(result.metadata.length).toBe(secret.length)
     expect(await readFile(out, "utf8")).toBe(secret)
-    const mode = (await stat(out)).mode & 0o777
-    expect(mode).toBe(0o600)
+    if (process.platform !== "win32") {
+      const mode = (await stat(out)).mode & 0o777
+      expect(mode).toBe(0o600)
+    }
   })
 })

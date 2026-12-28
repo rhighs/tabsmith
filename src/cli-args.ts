@@ -79,6 +79,7 @@ const KNOWN_FLAGS = new Set([
   "body",
   "steps",
   "file",
+  "env-file",
   "fields",
   "submit",
   "timeout",
@@ -345,8 +346,8 @@ export const usage = `tabsmith ${VERSION}
 Usage:
   tabsmith daemon          Run the local bridge daemon on 127.0.0.1
   tabsmith service [install|start|stop|restart|uninstall|status] [--json]
-                           Manage the macOS launchd bridge daemon
-  tabsmith doctor [--json] Check daemon, plist, binary freshness, and extension health
+                           Manage the bridge daemon (launchd, systemd, or Windows logon task)
+  tabsmith doctor [--json] Check daemon, service, binary freshness, and extension health
   tabsmith update [--check] [--version X.Y.Z] [--force] [--no-restart] [--json]
                            Install the latest release, then restart the daemon and reload the
                            extension

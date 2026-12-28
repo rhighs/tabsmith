@@ -149,7 +149,7 @@ const swapGlobal = (key: string, val: unknown) => {
   cleanups.push(() => Reflect.set(globalThis, key, prev))
 }
 
-const installChrome = (local: Message = {}) => {
+const installChrome = (local: Message = {}, overrides: Message = {}) => {
   const listeners: Listener[] = []
   const openedUrls: string[] = []
   let reloads = 0
@@ -170,10 +170,13 @@ const installChrome = (local: Message = {}) => {
       },
     }),
     tabGroups: chromeArea({ query: async () => [] }),
+    ...overrides,
   }
   swapGlobal(
     "chrome",
-    new Proxy(areas, { get: (known, key) => Reflect.get(known, key) ?? chromeArea() }),
+    new Proxy(areas, {
+      get: (known, key) => (key in known ? Reflect.get(known, key) : chromeArea()),
+    }),
   )
   swapGlobal(
     "WebSocket",
@@ -343,9 +346,70 @@ describe("install identity", () => {
     expect(browserLabel(branded("Chromium", "Brave"))).toBe("brave")
     expect(browserLabel({ brave: {}, ...branded("Chromium", "Google Chrome") })).toBe("brave")
     expect(browserLabel(branded("Chromium", "Microsoft Edge"))).toBe("edge")
+    expect(browserLabel(branded("Chromium", "Vivaldi"))).toBe("vivaldi")
+    expect(
+      browserLabel({
+        userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Vivaldi/7.0",
+        ...branded("Chromium", "Google Chrome"),
+      }),
+    ).toBe("vivaldi")
+    expect(browserLabel(branded("Chromium", "Opera"))).toBe("opera")
+    expect(browserLabel(branded("Chromium", "Opera GX"))).toBe("opera")
+    expect(
+      browserLabel({
+        userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 OPR/114.0",
+        ...branded("Chromium", "Google Chrome"),
+      }),
+    ).toBe("opera")
+    expect(browserLabel(branded("Chromium", "Dia"))).toBe("dia")
+    expect(
+      browserLabel({
+        userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Dia/1.0",
+        ...branded("Chromium"),
+      }),
+    ).toBe("dia")
     expect(browserLabel(branded("Chromium", "Arc"))).toBe("arc")
     expect(browserLabel(branded("Chromium"))).toBe("chromium")
     expect(browserLabel({})).toBe("chromium")
+  })
+
+  test("approval page accepts vivaldi, opera, and dia as suggested product labels", async () => {
+    const bridge = await start()
+    for (const label of ["vivaldi", "opera", "dia"]) {
+      const req = await requestPairing(bridge, { installId: `install-${label}`, label })
+      expect(await readPage(req.url)).toContain(`name="name" value="${label}"`)
+    }
+  })
+
+  test("tabs work cleanly when tabGroups API is unavailable", async () => {
+    const bridge = await start({ browsers: [BETA] })
+    const { listeners } = installChrome(
+      { token: BETA.token, port: bridge.port },
+      {
+        tabGroups: undefined,
+        tabs: chromeArea({
+          query: async () => [{ id: 9, windowId: 1, url: "https://example.com", active: false }],
+          get: async () => ({ id: 9, windowId: 1, url: "https://example.com", active: false }),
+          create: async ({ url }: { readonly url?: string }) => ({ id: 9, windowId: 1, url }),
+          remove: async () => undefined,
+        }),
+      },
+    )
+    cleanups.push(forgetExtensionModules)
+    forgetExtensionModules()
+    const tabsMod = (await import(`${EXTENSION_DIR}tabs.js`)) as {
+      supportsTabGroups(): boolean
+      ensureGroup(windowId: number, tabId: number): Promise<number | null>
+      listAgentTabs(): Promise<unknown[]>
+      recordSessionTab(sessionId: string | undefined, tabId: number): Promise<void>
+      closeAllAgentTabs(): Promise<number[]>
+    }
+    expect(tabsMod.supportsTabGroups()).toBe(false)
+    await tabsMod.recordSessionTab("s1", 9)
+    expect(await tabsMod.ensureGroup(1, 9)).toBeNull()
+    expect(await tabsMod.listAgentTabs()).toHaveLength(1)
+    expect(await tabsMod.closeAllAgentTabs()).toEqual([9])
+    expect(listeners).toEqual([])
   })
 })
 

@@ -11,19 +11,63 @@ import {
 import os from "node:os"
 import path from "node:path"
 import { APP_ID, binaryPath } from "./config.ts"
+import {
+  SYSTEMD_UNIT_NAME,
+  systemdInstall,
+  systemdRestart,
+  systemdServiceRuns,
+  systemdStart,
+  systemdStatus,
+  systemdStop,
+  systemdUninstall,
+  systemdUnitPath,
+} from "./service-linux.ts"
+import {
+  WINDOWS_TASK_NAME,
+  windowsEnvPath,
+  windowsInstall,
+  windowsRestart,
+  windowsStart,
+  windowsStatus,
+  windowsStop,
+  windowsTaskRuns,
+  windowsTaskXmlPath,
+  windowsUninstall,
+} from "./service-windows.ts"
+
+export type ServiceBackend = "launchd" | "systemd" | "windows" | "unsupported"
 
 export type ServicePlan = {
+  readonly backend: ServiceBackend
   readonly label: string
+  readonly configPath: string
   readonly plistPath: string
   readonly stdoutPath: string
   readonly stderrPath: string
+  readonly envPath?: string
   readonly program: readonly string[]
   readonly environment: Readonly<Record<string, string>>
 }
 
 export const SERVICE_LABEL = `com.superaligned.${APP_ID}`
 
-export const servicePlistPath = (): string =>
+export const serviceBackend = (platform: string = process.platform): ServiceBackend => {
+  if (platform === "darwin") {
+    return "launchd"
+  }
+  if (platform === "linux") {
+    return "systemd"
+  }
+  if (platform === "win32") {
+    return "windows"
+  }
+  return "unsupported"
+}
+
+export const isServiceSupported = (platform: string = process.platform): boolean =>
+  serviceBackend(platform) !== "unsupported"
+
+const servicePlistPath = (): string =>
   path.join(os.homedir(), "Library", "LaunchAgents", `${SERVICE_LABEL}.plist`)
 
 const serviceStdoutPath = (): string =>
@@ -52,23 +96,43 @@ const environment = (): Readonly<Record<string, string>> =>
 
 export const servicePlan = (
   overrides: {
+    readonly backend?: ServiceBackend
     readonly program?: readonly string[]
     readonly environment?: Readonly<Record<string, string>>
   } = {},
-): ServicePlan => ({
-  label: SERVICE_LABEL,
-  plistPath: servicePlistPath(),
-  stdoutPath: serviceStdoutPath(),
-  stderrPath: serviceStderrPath(),
-  program:
-    overrides.program ??
-    (localBinary() !== undefined
-      ? [String(localBinary()), "daemon"]
-      : sourceEntry() !== undefined
-        ? [process.execPath, String(sourceEntry()), "daemon"]
-        : [process.execPath, "daemon"]),
-  environment: overrides.environment ?? environment(),
-})
+): ServicePlan => {
+  const backend = overrides.backend ?? serviceBackend()
+  const plistPath = servicePlistPath()
+  const label =
+    backend === "systemd"
+      ? SYSTEMD_UNIT_NAME
+      : backend === "windows"
+        ? WINDOWS_TASK_NAME
+        : SERVICE_LABEL
+  const configPath =
+    backend === "systemd"
+      ? systemdUnitPath()
+      : backend === "windows"
+        ? windowsTaskXmlPath()
+        : plistPath
+  return {
+    backend,
+    label,
+    configPath,
+    plistPath,
+    stdoutPath: serviceStdoutPath(),
+    stderrPath: serviceStderrPath(),
+    ...(backend === "windows" ? { envPath: windowsEnvPath() } : {}),
+    program:
+      overrides.program ??
+      (localBinary() !== undefined
+        ? [String(localBinary()), "daemon"]
+        : sourceEntry() !== undefined
+          ? [process.execPath, String(sourceEntry()), "daemon"]
+          : [process.execPath, "daemon"]),
+    environment: overrides.environment ?? environment(),
+  }
+}
 
 const xmlEscape = (value: string): string =>
   value
@@ -132,14 +196,11 @@ const run = (args: readonly string[]): LaunchResult => {
 
 const domain = (): string => `gui/${os.userInfo().uid}`
 
-export const load = (plan: ServicePlan): LaunchResult =>
-  run(["bootstrap", domain(), plan.plistPath])
+const load = (plan: ServicePlan): LaunchResult => run(["bootstrap", domain(), plan.plistPath])
 
-export const unload = (plan: ServicePlan): LaunchResult =>
-  run(["bootout", `${domain()}/${plan.label}`])
+const unload = (plan: ServicePlan): LaunchResult => run(["bootout", `${domain()}/${plan.label}`])
 
-export const printState = (plan: ServicePlan): LaunchResult =>
-  run(["print", `${domain()}/${plan.label}`])
+const printState = (plan: ServicePlan): LaunchResult => run(["print", `${domain()}/${plan.label}`])
 
 export type ServiceStatus = {
   readonly loaded: boolean
@@ -147,7 +208,7 @@ export type ServiceStatus = {
   readonly pid: number | undefined
 }
 
-export const readStatus = (plan: ServicePlan): ServiceStatus => {
+const readLaunchdStatus = (plan: ServicePlan): ServiceStatus => {
   const result = printState(plan)
   const loaded = result.ok
   const state = loaded
@@ -157,10 +218,23 @@ export const readStatus = (plan: ServicePlan): ServiceStatus => {
   return { loaded, state, pid: Number.isFinite(pid) ? pid : undefined }
 }
 
-export const restart = async (plan: ServicePlan): Promise<LaunchResult> => {
+export const readStatus = (plan: ServicePlan): ServiceStatus => {
+  switch (plan.backend) {
+    case "launchd":
+      return readLaunchdStatus(plan)
+    case "systemd":
+      return systemdStatus()
+    case "windows":
+      return windowsStatus()
+    default:
+      return { loaded: false, state: "unsupported", pid: undefined }
+  }
+}
+
+const restartLaunchd = async (plan: ServicePlan): Promise<LaunchResult> => {
   unload(plan)
   const deadline = Date.now() + 3_000
-  while (Date.now() < deadline && readStatus(plan).loaded) {
+  while (Date.now() < deadline && readLaunchdStatus(plan).loaded) {
     await Bun.sleep(100)
   }
   await Bun.sleep(150)
@@ -170,6 +244,82 @@ export const restart = async (plan: ServicePlan): Promise<LaunchResult> => {
     result = load(plan)
   }
   return result
+}
+
+export const restart = async (plan: ServicePlan): Promise<LaunchResult> => {
+  switch (plan.backend) {
+    case "launchd":
+      return restartLaunchd(plan)
+    case "systemd":
+      return systemdRestart(plan.configPath)
+    case "windows":
+      return windowsRestart(plan.configPath)
+    default:
+      return { ok: false, stdout: "", stderr: "tabsmith service is not supported on this platform" }
+  }
+}
+
+export const installService = async (plan: ServicePlan): Promise<LaunchResult> => {
+  switch (plan.backend) {
+    case "launchd":
+      unload(plan)
+      writePlist(plan)
+      return restartLaunchd(plan)
+    case "systemd":
+      return systemdInstall(plan.configPath, plan)
+    case "windows":
+      return windowsInstall(plan.configPath, plan.envPath ?? windowsEnvPath(), plan)
+    default:
+      return { ok: false, stdout: "", stderr: "tabsmith service is not supported on this platform" }
+  }
+}
+
+export const startService = async (plan: ServicePlan): Promise<LaunchResult> => {
+  switch (plan.backend) {
+    case "launchd":
+      if (!existsSync(plan.plistPath)) {
+        return {
+          ok: false,
+          stdout: "",
+          stderr: "no launchd service installed; run tabsmith service install first",
+        }
+      }
+      return restartLaunchd(plan)
+    case "systemd":
+      return systemdStart(plan.configPath)
+    case "windows":
+      return windowsStart(plan.configPath)
+    default:
+      return { ok: false, stdout: "", stderr: "tabsmith service is not supported on this platform" }
+  }
+}
+
+export const stopService = async (plan: ServicePlan): Promise<LaunchResult> => {
+  switch (plan.backend) {
+    case "launchd":
+      return unload(plan)
+    case "systemd":
+      return systemdStop()
+    case "windows":
+      return windowsStop()
+    default:
+      return { ok: false, stdout: "", stderr: "tabsmith service is not supported on this platform" }
+  }
+}
+
+export const uninstallService = async (plan: ServicePlan): Promise<LaunchResult> => {
+  switch (plan.backend) {
+    case "launchd":
+      unload(plan)
+      removePlist(plan)
+      return { ok: true, stdout: "", stderr: "" }
+    case "systemd":
+      return systemdUninstall(plan.configPath)
+    case "windows":
+      return windowsUninstall(plan.configPath, plan.envPath ?? windowsEnvPath())
+    default:
+      return { ok: false, stdout: "", stderr: "tabsmith service is not supported on this platform" }
+  }
 }
 
 export const writePlist = (plan: ServicePlan): void => {
@@ -186,6 +336,12 @@ export const writePlist = (plan: ServicePlan): void => {
 }
 
 export const serviceRuns = (plan: ServicePlan, binary: string): boolean => {
+  if (plan.backend === "systemd") {
+    return systemdServiceRuns(plan.configPath, binary)
+  }
+  if (plan.backend === "windows") {
+    return windowsTaskRuns(plan.configPath, binary)
+  }
   if (!existsSync(plan.plistPath)) {
     return false
   }
@@ -193,10 +349,10 @@ export const serviceRuns = (plan: ServicePlan, binary: string): boolean => {
     /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(
       readFileSync(plan.plistPath, "utf8"),
     )?.[1] ?? ""
-  return existsSync(program) && realpathSync(program) === realpathSync(binary)
+  return existsSync(program) && existsSync(binary) && realpathSync(program) === realpathSync(binary)
 }
 
-export const removePlist = (plan: ServicePlan): void => {
+const removePlist = (plan: ServicePlan): void => {
   if (existsSync(plan.plistPath)) {
     unlinkSync(plan.plistPath)
   }

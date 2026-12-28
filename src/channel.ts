@@ -47,7 +47,8 @@ export interface BrowserChannel {
 
 export interface ChannelOptions {
   readonly port: number
-  readonly extensionOrigin: string
+  readonly extensionOrigin?: string
+  readonly extensionOrigins?: readonly string[] | ReadonlySet<string>
   readonly stateFile: string
   readonly proxyOnly?: boolean
   readonly browser?: string
@@ -206,7 +207,12 @@ export async function createBrowserChannelService(
     }
     const candidate = createBridge({
       port: options.port,
-      extensionOrigin: options.extensionOrigin,
+      ...(options.extensionOrigin === undefined
+        ? {}
+        : { extensionOrigin: options.extensionOrigin }),
+      ...(options.extensionOrigins === undefined
+        ? {}
+        : { extensionOrigins: options.extensionOrigins }),
       controlToken,
       ...(extensionToken ? { token: extensionToken } : {}),
       browsers,

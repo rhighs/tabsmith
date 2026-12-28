@@ -24,7 +24,9 @@ describe("file storage", () => {
     expect(await storage.get("a")).toBe(1)
     expect(await storage.get("b")).toBe(2)
     expect(await storage.get("c")).toBe(3)
-    const mode = (await stat(file)).mode & 0o777
-    expect(mode).toBe(0o600)
+    if (process.platform !== "win32") {
+      const mode = (await stat(file)).mode & 0o777
+      expect(mode).toBe(0o600)
+    }
   })
 })
