@@ -47,7 +47,8 @@ Do not call a change done on a subset of the gate.
 - Only CLI modules (`src/cli.ts`, `src/cli-commands.ts`, `src/cli-service.ts`, `src/cli-doctor.ts`, `src/cli-update.ts`) write human output to stdout. Runtime daemon logs go to stderr.
 - Keep the runtime dependency count at or below 2. Raise the ceiling in this file and `scripts/guards.ts` when it changes.
 - Keep source files at or below 600 non-blank lines and extension files at or below 600 non-blank lines (`GEN-EP-019`). Never strip blank lines to dodge the ceiling (`GEN-CS-024`).
-- Zero comments in code and config files (`GEN-CS-001`), mechanically enforced by `.ast-grep/` and `scripts/guards.ts` (only `#!` shebangs are allowed). Move rationale into clear names, types, tests, docs, or commit messages.
+- Zero comments in code and config files (`GEN-CS-001`), mechanically enforced by `.ast-grep/` and `scripts/guards.ts` (only `#!` shebangs are allowed). Move rationale into clear names, types, tests, or docs.
+- Commit messages are one title line, with no body and no trailers such as `Co-Authored-By`. The commit hook refuses anything else.
 - No package install lifecycle scripts (`GEN-EP-025`) and 7-day minimum release age in `bunfig.toml` (`GEN-EP-026`).
 - MV3 extension invariants (`WEB-EXT-001`, `WEB-EXT-002`, `WEB-EXT-008`, `WEB-EXT-015`): `manifest_version: 3`, `background.service_worker`, declared icon assets on disk, `tabs` permission, and ephemeral tab-ownership state persisted in `chrome.storage.session`.
 - Ephemeral tabs opened by an agent session default to background (`active: false`). Parallel CLI agents isolate tab ownership via `--session <id>` or `TABSMITH_SESSION`.
